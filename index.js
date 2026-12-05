@@ -2,6 +2,17 @@ const fs = require('fs');
 const http = require('http');
 const path = require('path');
 const qrcode = require('qrcode-terminal');
+
+if (
+  process.env.PUPPETEER_EXECUTABLE_PATH &&
+  !fs.existsSync(process.env.PUPPETEER_EXECUTABLE_PATH)
+) {
+  console.warn(
+    `Ignoring invalid PUPPETEER_EXECUTABLE_PATH="${process.env.PUPPETEER_EXECUTABLE_PATH}" (not found); falling back to bundled Chromium.`
+  );
+  delete process.env.PUPPETEER_EXECUTABLE_PATH;
+}
+
 const { Client, LocalAuth } = require('whatsapp-web.js');
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -157,7 +168,10 @@ const puppeteerOptions = {
   ],
 };
 
-if (process.env.PUPPETEER_EXECUTABLE_PATH) {
+if (
+  process.env.PUPPETEER_EXECUTABLE_PATH &&
+  fs.existsSync(process.env.PUPPETEER_EXECUTABLE_PATH)
+) {
   puppeteerOptions.executablePath = process.env.PUPPETEER_EXECUTABLE_PATH;
 }
 
