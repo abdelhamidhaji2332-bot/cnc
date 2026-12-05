@@ -1,7 +1,11 @@
 const fs = require('fs');
+const http = require('http');
 const path = require('path');
 const qrcode = require('qrcode-terminal');
 const { Client, LocalAuth } = require('whatsapp-web.js');
+
+const PORT = Number(process.env.PORT) || 3000;
+const HOST = '0.0.0.0';
 
 // ============================================================================
 // CONFIGURATION
@@ -164,24 +168,45 @@ const client = new Client({
   puppeteer: puppeteerOptions,
 });
 
+const botState = {
+  status: 'initializing',
+  qrAscii: null,
+  lastError: null,
+};
+
 client.on('qr', (qr) => {
+  botState.status = 'qr';
+  botState.lastError = null;
+  qrcode.generate(qr, { small: true }, (ascii) => {
+    botState.qrAscii = ascii;
+  });
   console.log('\nScan this QR code with WhatsApp (Linked Devices -> Link a Device):\n');
   qrcode.generate(qr, { small: true });
 });
 
 client.on('authenticated', () => {
+  botState.status = 'authenticated';
+  botState.qrAscii = null;
+  botState.lastError = null;
   console.log('WhatsApp session authenticated and saved locally.');
 });
 
 client.on('auth_failure', (message) => {
+  botState.status = 'auth_failure';
+  botState.lastError = String(message || 'Authentication failed');
   console.error('Authentication failed:', message);
 });
 
 client.on('ready', () => {
+  botState.status = 'ready';
+  botState.qrAscii = null;
+  botState.lastError = null;
   console.log('CNC & CNAEM Countdown Bot is online and listening for commands.');
 });
 
 client.on('disconnected', (reason) => {
+  botState.status = 'disconnected';
+  botState.lastError = String(reason || 'Disconnected');
   console.warn('WhatsApp client disconnected:', reason);
 });
 
@@ -323,9 +348,161 @@ client.on('message_create', async (msg) => {
   }
 });
 
+// ============================================================================
+// HTTP STATUS & QR PREVIEW SERVER (PORT 3000)
+// ============================================================================
+
+function getStatusPayload() {
+  const nowMs = Date.now();
+  const dates = loadDates();
+  return {
+    status: botState.status,
+    lastError: botState.lastError,
+    qrAscii: botState.qrAscii,
+    moroccoNow: formatMoroccoNow(nowMs),
+    dates: {
+      cnc: {
+        ...dates.cnc,
+        countdown: computeCountdown(dates.cnc, nowMs),
+      },
+      cnaem: {
+        ...dates.cnaem,
+        countdown: computeCountdown(dates.cnaem, nowMs),
+      },
+    },
+  };
+}
+
+const STATUS_HTML = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CNC &amp; CNAEM WhatsApp Countdown Bot</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #111; line-height: 1.5; }
+    h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
+    .meta { color: #555; font-size: 0.95rem; margin-bottom: 1.5rem; }
+    .card { border: 1px solid #ddd; border-radius: 6px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
+    .card h2 { margin: 0 0 0.25rem 0; font-size: 1.15rem; }
+    .timer { font-size: 1.35rem; font-weight: 600; margin: 0.35rem 0; }
+    pre { background: #111; color: #fff; padding: 1rem; border-radius: 6px; overflow-x: auto; font-size: 10px; line-height: 1; display: inline-block; }
+    code { background: #f3f3f3; padding: 0.1rem 0.35rem; border-radius: 4px; }
+    ul { padding-left: 1.25rem; margin: 0.5rem 0 0 0; }
+  </style>
+</head>
+<body>
+  <h1>CNC &amp; CNAEM WhatsApp Countdown Bot</h1>
+  <div class="meta">Morocco Time: <strong id="morocco-now">Loading...</strong> &middot; Bot Status: <strong id="bot-status">initializing</strong></div>
+  <div id="error-box" class="card" style="display:none; border-color:#c00; color:#900;"></div>
+  <div id="qr-box" class="card" style="display:none;">
+    <h2>Link WhatsApp Device</h2>
+    <p>Open WhatsApp on your phone &rarr; <strong>Settings &rarr; Linked Devices &rarr; Link a Device</strong> and scan:</p>
+    <pre id="qr-ascii"></pre>
+  </div>
+  <div class="card">
+    <h2 id="cnc-title">CNC</h2>
+    <div id="cnc-target" class="meta" style="margin-bottom:0.25rem;"></div>
+    <div id="cnc-timer" class="timer"></div>
+    <div id="cnc-breakdown"></div>
+  </div>
+  <div class="card">
+    <h2 id="cnaem-title">CNAEM</h2>
+    <div id="cnaem-target" class="meta" style="margin-bottom:0.25rem;"></div>
+    <div id="cnaem-timer" class="timer"></div>
+    <div id="cnaem-breakdown"></div>
+  </div>
+  <div class="card">
+    <h2>WhatsApp Commands</h2>
+    <ul>
+      <li><code>!cnc</code> — Time remaining until CNC</li>
+      <li><code>!cnaem</code> — Time remaining until CNAEM</li>
+      <li><code>!concours</code> or <code>!timer</code> — Both countdowns together</li>
+      <li><code>!help</code> — Command list</li>
+      <li><code>!setdate cnc YYYY-MM-DD</code> / <code>!setdate cnaem YYYY-MM-DD</code> — Admin update</li>
+      <li><code>!groupid</code> — Print current chat ID</li>
+    </ul>
+  </div>
+  <script>
+    function renderEntry(prefix, entry) {
+      document.getElementById(prefix + '-title').textContent = entry.label + ' — ' + entry.fullName;
+      document.getElementById(prefix + '-target').textContent = 'Target: ' + entry.date + ' at ' + (entry.time || '08:00:00').slice(0, 5) + ' (Morocco UTC+1)';
+      var c = entry.countdown;
+      if (c.isPast) {
+        document.getElementById(prefix + '-timer').textContent = 'The exam date has arrived or passed. Good luck!';
+        document.getElementById(prefix + '-breakdown').textContent = '';
+      } else {
+        document.getElementById(prefix + '-timer').textContent = c.totalDays + 'd ' + c.hours + 'h ' + c.minutes + 'm ' + c.seconds + 's';
+        document.getElementById(prefix + '-breakdown').textContent = c.weeks + ' week' + (c.weeks === 1 ? '' : 's') + ' and ' + c.remainingDays + ' day' + (c.remainingDays === 1 ? '' : 's');
+      }
+    }
+    async function refresh() {
+      try {
+        var res = await fetch('/api/status');
+        if (!res.ok) return;
+        var data = await res.json();
+        document.getElementById('morocco-now').textContent = data.moroccoNow;
+        document.getElementById('bot-status').textContent = data.status;
+        var errBox = document.getElementById('error-box');
+        if (data.lastError) {
+          errBox.style.display = 'block';
+          errBox.textContent = 'WhatsApp client notice: ' + data.lastError;
+        } else {
+          errBox.style.display = 'none';
+        }
+        var qrBox = document.getElementById('qr-box');
+        if (data.qrAscii) {
+          qrBox.style.display = 'block';
+          document.getElementById('qr-ascii').textContent = data.qrAscii;
+        } else {
+          qrBox.style.display = 'none';
+        }
+        renderEntry('cnc', data.dates.cnc);
+        renderEntry('cnaem', data.dates.cnaem);
+      } catch (e) {}
+    }
+    refresh();
+    setInterval(refresh, 1000);
+  </script>
+</body>
+</html>`;
+
+const server = http.createServer((req, res) => {
+  const urlPath = (req.url || '/').split('?')[0];
+
+  if (urlPath === '/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: true, status: botState.status }));
+    return;
+  }
+
+  if (urlPath === '/api/status') {
+    try {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(getStatusPayload()));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message }));
+    }
+    return;
+  }
+
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  res.end(STATUS_HTML);
+});
+
+server.listen(PORT, HOST, () => {
+  console.log(`Status server listening on http://${HOST}:${PORT}`);
+});
+
 // Graceful shutdown
 async function shutdown(signal) {
   console.log(`\nReceived ${signal}. Closing WhatsApp client...`);
+  try {
+    server.close();
+  } catch (err) {
+    console.error('Error closing HTTP server:', err);
+  }
   try {
     await client.destroy();
   } catch (err) {
@@ -337,5 +514,42 @@ async function shutdown(signal) {
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
+function cleanStaleChromeLocks() {
+  const sessionDir = path.join(__dirname, '.wwebjs_auth', 'session');
+  const lockPath = path.join(sessionDir, 'SingletonLock');
+  try {
+    const target = fs.readlinkSync(lockPath);
+    const match = target.match(/-(\d+)$/);
+    if (!match) {
+      return;
+    }
+    const oldPid = Number(match[1]);
+    const procStatPath = `/proc/${oldPid}/stat`;
+    if (fs.existsSync(procStatPath)) {
+      const stat = fs.readFileSync(procStatPath, 'utf8');
+      const afterComm = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+      const ppid = Number(afterComm[1]);
+      const cmdline = fs.readFileSync(`/proc/${oldPid}/cmdline`, 'utf8');
+      if (ppid === 1 && cmdline.includes(sessionDir)) {
+        try {
+          process.kill(oldPid, 'SIGKILL');
+        } catch (_) {}
+      } else {
+        return;
+      }
+    }
+    for (const name of ['SingletonLock', 'SingletonCookie', 'SingletonSocket']) {
+      try {
+        fs.unlinkSync(path.join(sessionDir, name));
+      } catch (_) {}
+    }
+  } catch (_) {}
+}
+
 console.log('Starting CNC & CNAEM WhatsApp Countdown Bot...');
-client.initialize();
+cleanStaleChromeLocks();
+client.initialize().catch((err) => {
+  botState.status = 'error';
+  botState.lastError = err && err.message ? err.message : String(err);
+  console.error('WhatsApp client initialization error:', err);
+});

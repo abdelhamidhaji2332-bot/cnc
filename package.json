@@ -4,7 +4,10 @@
   "description": "WhatsApp countdown timer bot for CNC and CNAEM in Morocco time (+01:00) using whatsapp-web.js",
   "main": "index.js",
   "scripts": {
-    "start": "node index.js"
+    "dev": "node index.js",
+    "start": "node index.js",
+    "build": "node --check index.js",
+    "lint": "node --check index.js"
   },
   "engines": {
     "node": ">=18.0.0"
