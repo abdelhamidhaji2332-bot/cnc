@@ -1,0 +1,16 @@
+{
+  "name": "cnc-cnaem-whatsapp-bot",
+  "version": "1.0.0",
+  "description": "WhatsApp countdown timer bot for CNC and CNAEM in Morocco time (+01:00) using whatsapp-web.js",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "dependencies": {
+    "qrcode-terminal": "^0.12.0",
+    "whatsapp-web.js": "^1.34.8"
+  }
+}

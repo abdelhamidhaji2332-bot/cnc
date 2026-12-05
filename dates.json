@@ -1,0 +1,16 @@
+{
+  "cnc": {
+    "label": "CNC",
+    "fullName": "Concours National Commun",
+    "date": "2027-06-01",
+    "time": "08:00:00",
+    "offset": "+01:00"
+  },
+  "cnaem": {
+    "label": "CNAEM",
+    "fullName": "Concours National d'Accès aux Écoles de Management",
+    "date": "2027-05-31",
+    "time": "08:00:00",
+    "offset": "+01:00"
+  }
+}
