@@ -1,0 +1,471 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>CNC &amp; CNAEM Countdown Bot</title>
+  <meta name="description" content="Live countdown timer for CNC and CNAEM exams in Morocco time (UTC+01:00) with interactive WhatsApp bot commands." />
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      max-width: 760px;
+      margin: 2rem auto;
+      padding: 0 1rem;
+      color: #111;
+      line-height: 1.5;
+      background: #fff;
+    }
+    h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
+    .meta { color: #555; font-size: 0.95rem; margin-bottom: 1.25rem; }
+    .card {
+      border: 1px solid #ddd;
+      border-radius: 6px;
+      padding: 1rem 1.25rem;
+      margin-bottom: 1rem;
+    }
+    .card h2 { margin: 0 0 0.35rem 0; font-size: 1.15rem; }
+    .timer { font-size: 1.35rem; font-weight: 600; margin: 0.35rem 0; font-variant-numeric: tabular-nums; }
+    pre.qr {
+      background: #111;
+      color: #fff;
+      padding: 1rem;
+      border-radius: 6px;
+      overflow-x: auto;
+      font-size: 10px;
+      line-height: 1;
+      display: inline-block;
+    }
+    pre.reply {
+      background: #f6f8fa;
+      border: 1px solid #e1e4e8;
+      padding: 0.85rem 1rem;
+      border-radius: 6px;
+      white-space: pre-wrap;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.9rem;
+      margin: 0.75rem 0 0 0;
+    }
+    code { background: #f3f3f3; padding: 0.1rem 0.35rem; border-radius: 4px; }
+    ul { padding-left: 1.25rem; margin: 0.5rem 0 0 0; }
+    .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 0.5rem; }
+    button, input[type="text"], input[type="date"] {
+      font: inherit;
+      padding: 0.4rem 0.65rem;
+      border: 1px solid #ccc;
+      border-radius: 4px;
+      background: #fff;
+      color: #111;
+    }
+    button { cursor: pointer; background: #f5f5f5; }
+    button:hover { background: #eaeaea; }
+    input[type="text"] { flex: 1 1 220px; }
+    label { font-size: 0.9rem; color: #333; }
+    .note { font-size: 0.88rem; color: #555; margin-top: 0.5rem; }
+  </style>
+</head>
+<body>
+  <h1>CNC &amp; CNAEM Countdown Bot</h1>
+  <div class="meta">
+    Morocco Time: <strong id="morocco-now">Loading...</strong>
+    <span id="bot-status-wrap" style="display:none;"> &middot; Bot Status: <strong id="bot-status">initializing</strong></span>
+  </div>
+
+  <div id="error-box" class="card" style="display:none; border-color:#c00; color:#900;"></div>
+
+  <div id="qr-box" class="card" style="display:none;">
+    <h2>Link WhatsApp Device</h2>
+    <p>Open WhatsApp on your phone &rarr; <strong>Settings &rarr; Linked Devices &rarr; Link a Device</strong> and scan:</p>
+    <pre id="qr-ascii" class="qr"></pre>
+  </div>
+
+  <div class="card">
+    <h2 id="cnc-title">CNC — Concours National Commun</h2>
+    <div id="cnc-target" class="meta" style="margin-bottom:0.25rem;"></div>
+    <div id="cnc-timer" class="timer"></div>
+    <div id="cnc-breakdown"></div>
+  </div>
+
+  <div class="card">
+    <h2 id="cnaem-title">CNAEM — Concours National d'Accès aux Écoles de Management</h2>
+    <div id="cnaem-target" class="meta" style="margin-bottom:0.25rem;"></div>
+    <div id="cnaem-timer" class="timer"></div>
+    <div id="cnaem-breakdown"></div>
+  </div>
+
+  <div class="card">
+    <h2>Interactive Bot Commands</h2>
+    <div class="row">
+      <button type="button" data-cmd="!cnc">!cnc</button>
+      <button type="button" data-cmd="!cnaem">!cnaem</button>
+      <button type="button" data-cmd="!concours">!concours</button>
+      <button type="button" data-cmd="!timer">!timer</button>
+      <button type="button" data-cmd="!help">!help</button>
+    </div>
+    <form id="cmd-form" class="row">
+      <input id="cmd-input" type="text" value="!concours" aria-label="Bot command" placeholder="Type a command, e.g. !cnc or !setdate cnc 2027-06-01" />
+      <button type="submit">Run</button>
+      <button type="button" id="copy-reply-btn">Copy Reply</button>
+    </form>
+    <pre id="cmd-output" class="reply"></pre>
+  </div>
+
+  <div id="local-dates-card" class="card" style="display:none;">
+    <h2>Exam Dates (Browser Storage)</h2>
+    <div class="row">
+      <label>CNC: <input type="date" id="edit-cnc-date" /></label>
+      <label>CNAEM: <input type="date" id="edit-cnaem-date" /></label>
+      <button type="button" id="save-dates-btn">Save Dates</button>
+      <button type="button" id="reset-dates-btn">Reset Defaults</button>
+    </div>
+    <p class="note">
+      Running in static mode (GitHub Pages). Custom dates are saved locally in your browser.
+      To connect a live WhatsApp account for group/DM auto-replies, run the Node.js bot server (<code>npm start</code>).
+    </p>
+  </div>
+
+  <div class="card">
+    <h2>WhatsApp Commands</h2>
+    <ul>
+      <li><code>!cnc</code> — Time remaining until CNC</li>
+      <li><code>!cnaem</code> — Time remaining until CNAEM</li>
+      <li><code>!concours</code> or <code>!timer</code> — Both countdowns together</li>
+      <li><code>!help</code> — Command list</li>
+      <li><code>!setdate cnc YYYY-MM-DD</code> / <code>!setdate cnaem YYYY-MM-DD</code> — Update exam date</li>
+      <li><code>!groupid</code> — Print current chat ID (live WhatsApp bot only)</li>
+    </ul>
+  </div>
+
+  <script>
+    (function () {
+      var MOROCCO_OFFSET = '+01:00';
+      var STORAGE_KEY = 'cnc_cnaem_dates_v1';
+      var DEFAULT_DATES = {
+        cnc: {
+          label: 'CNC',
+          fullName: 'Concours National Commun',
+          date: '2027-06-01',
+          time: '08:00:00',
+          offset: '+01:00'
+        },
+        cnaem: {
+          label: 'CNAEM',
+          fullName: "Concours National d'Accès aux Écoles de Management",
+          date: '2027-05-31',
+          time: '08:00:00',
+          offset: '+01:00'
+        }
+      };
+
+      var baseDates = JSON.parse(JSON.stringify(DEFAULT_DATES));
+      var currentDates = JSON.parse(JSON.stringify(DEFAULT_DATES));
+      var serverMode = null; // null = probing, true = Node backend, false = static GitHub Pages
+      var lastCommand = '!concours';
+
+      function isValidCalendarDate(dateStr) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
+        var parts = dateStr.split('-').map(Number);
+        var year = parts[0], month = parts[1], day = parts[2];
+        var parsed = new Date(Date.UTC(year, month - 1, day));
+        return (
+          parsed.getUTCFullYear() === year &&
+          parsed.getUTCMonth() === month - 1 &&
+          parsed.getUTCDate() === day
+        );
+      }
+
+      function formatMoroccoNow(nowMs) {
+        var moroccoDate = new Date(nowMs + 60 * 60 * 1000);
+        var year = moroccoDate.getUTCFullYear();
+        var month = String(moroccoDate.getUTCMonth() + 1).padStart(2, '0');
+        var day = String(moroccoDate.getUTCDate()).padStart(2, '0');
+        var hours = String(moroccoDate.getUTCHours()).padStart(2, '0');
+        var minutes = String(moroccoDate.getUTCMinutes()).padStart(2, '0');
+        var seconds = String(moroccoDate.getUTCSeconds()).padStart(2, '0');
+        return year + '-' + month + '-' + day + ' ' + hours + ':' + minutes + ':' + seconds + ' (UTC+1)';
+      }
+
+      function computeCountdown(entry, nowMs) {
+        var time = entry.time || '08:00:00';
+        var offset = entry.offset || MOROCCO_OFFSET;
+        var targetMs = Date.parse(entry.date + 'T' + time + offset);
+        var diffMs = targetMs - nowMs;
+
+        if (!Number.isFinite(diffMs) || diffMs <= 0) {
+          return { isPast: true, totalDays: 0, weeks: 0, remainingDays: 0, hours: 0, minutes: 0, seconds: 0 };
+        }
+
+        var totalSeconds = Math.floor(diffMs / 1000);
+        var totalDays = Math.floor(totalSeconds / 86400);
+        var weeks = Math.floor(totalDays / 7);
+        var remainingDays = totalDays % 7;
+        var hours = Math.floor((totalSeconds % 86400) / 3600);
+        var minutes = Math.floor((totalSeconds % 3600) / 60);
+        var seconds = totalSeconds % 60;
+
+        return {
+          isPast: false,
+          totalDays: totalDays,
+          weeks: weeks,
+          remainingDays: remainingDays,
+          hours: hours,
+          minutes: minutes,
+          seconds: seconds
+        };
+      }
+
+      function formatSingleCountdown(entry, nowMs) {
+        var c = computeCountdown(entry, nowMs);
+        var targetDisplay = entry.date + ' at ' + (entry.time || '08:00:00').slice(0, 5) + ' (Morocco UTC+1)';
+        if (c.isPast) {
+          return [
+            '*' + entry.label + '* — ' + entry.fullName,
+            'Target: ' + targetDisplay,
+            'Status: The exam date has arrived or passed. Good luck!'
+          ].join('\n');
+        }
+        return [
+          '*' + entry.label + '* — ' + entry.fullName,
+          'Target: ' + targetDisplay,
+          'Remaining: *' + c.totalDays + 'd ' + c.hours + 'h ' + c.minutes + 'm ' + c.seconds + 's*',
+          'Breakdown: ' + c.weeks + ' week' + (c.weeks === 1 ? '' : 's') + ' and ' + c.remainingDays + ' day' + (c.remainingDays === 1 ? '' : 's')
+        ].join('\n');
+      }
+
+      function formatHelpMessage() {
+        return [
+          '*CNC & CNAEM Countdown Bot*',
+          '',
+          '*Public Commands:*',
+          '• `!cnc` — Time remaining until CNC',
+          '• `!cnaem` — Time remaining until CNAEM',
+          '• `!concours` or `!timer` — Both countdowns together',
+          '• `!help` — Show this command list',
+          '',
+          '*Admin Commands (Owner only):*',
+          '• `!setdate cnc YYYY-MM-DD` — Update CNC date',
+          '• `!setdate cnaem YYYY-MM-DD` — Update CNAEM date',
+          '• `!groupid` — Print the current chat ID (`@g.us`)'
+        ].join('\n');
+      }
+
+      function renderEntry(prefix, entry, countdown) {
+        document.getElementById(prefix + '-title').textContent = entry.label + ' — ' + entry.fullName;
+        document.getElementById(prefix + '-target').textContent =
+          'Target: ' + entry.date + ' at ' + (entry.time || '08:00:00').slice(0, 5) + ' (Morocco UTC+1)';
+        if (countdown.isPast) {
+          document.getElementById(prefix + '-timer').textContent = 'The exam date has arrived or passed. Good luck!';
+          document.getElementById(prefix + '-breakdown').textContent = '';
+        } else {
+          document.getElementById(prefix + '-timer').textContent =
+            countdown.totalDays + 'd ' + countdown.hours + 'h ' + countdown.minutes + 'm ' + countdown.seconds + 's';
+          document.getElementById(prefix + '-breakdown').textContent =
+            countdown.weeks + ' week' + (countdown.weeks === 1 ? '' : 's') + ' and ' +
+            countdown.remainingDays + ' day' + (countdown.remainingDays === 1 ? '' : 's');
+        }
+      }
+
+      function loadSavedStaticDates() {
+        try {
+          var raw = localStorage.getItem(STORAGE_KEY);
+          if (!raw) return;
+          var parsed = JSON.parse(raw);
+          if (parsed && parsed.cnc && isValidCalendarDate(parsed.cnc.date)) {
+            currentDates.cnc.date = parsed.cnc.date;
+          }
+          if (parsed && parsed.cnaem && isValidCalendarDate(parsed.cnaem.date)) {
+            currentDates.cnaem.date = parsed.cnaem.date;
+          }
+        } catch (e) {}
+      }
+
+      function saveStaticDates() {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({
+            cnc: { date: currentDates.cnc.date },
+            cnaem: { date: currentDates.cnaem.date }
+          }));
+        } catch (e) {}
+      }
+
+      function syncDateInputs() {
+        document.getElementById('edit-cnc-date').value = currentDates.cnc.date;
+        document.getElementById('edit-cnaem-date').value = currentDates.cnaem.date;
+      }
+
+      function runCommand(rawCmd, allowMutation) {
+        var trimmed = (rawCmd || '').trim();
+        lastCommand = trimmed || '!concours';
+        var parts = lastCommand.split(/\s+/);
+        var cmd = (parts[0] || '').toLowerCase();
+        var nowMs = Date.now();
+        var output = '';
+
+        if (cmd === '!cnc') {
+          output = formatSingleCountdown(currentDates.cnc, nowMs) + '\n\n_Morocco Time: ' + formatMoroccoNow(nowMs) + '_';
+        } else if (cmd === '!cnaem') {
+          output = formatSingleCountdown(currentDates.cnaem, nowMs) + '\n\n_Morocco Time: ' + formatMoroccoNow(nowMs) + '_';
+        } else if (cmd === '!concours' || cmd === '!timer') {
+          output = [
+            formatSingleCountdown(currentDates.cnc, nowMs),
+            '',
+            '---',
+            '',
+            formatSingleCountdown(currentDates.cnaem, nowMs),
+            '',
+            '_Morocco Time: ' + formatMoroccoNow(nowMs) + '_'
+          ].join('\n');
+        } else if (cmd === '!help') {
+          output = formatHelpMessage();
+        } else if (cmd === '!setdate') {
+          var key = (parts[1] || '').toLowerCase();
+          var newDate = parts[2] || '';
+          if ((key !== 'cnc' && key !== 'cnaem') || !isValidCalendarDate(newDate)) {
+            output = '*Invalid syntax.*\nUsage:\n• `!setdate cnc YYYY-MM-DD`\n• `!setdate cnaem YYYY-MM-DD`';
+          } else if (serverMode === true) {
+            output = 'Use `!setdate ' + key + ' ' + newDate + '` in WhatsApp to update dates.json on the live bot.';
+          } else {
+            if (allowMutation) {
+              currentDates[key].date = newDate;
+              saveStaticDates();
+              syncDateInputs();
+              renderStaticTick();
+            }
+            output = '*Updated ' + currentDates[key].label + ' date to ' + newDate + ' (Morocco UTC+1).*\n\n' +
+              formatSingleCountdown(currentDates[key], nowMs);
+          }
+        } else if (cmd === '!groupid') {
+          output = 'Send `!groupid` inside a WhatsApp group chat when the Node.js bot is running to print its `@g.us` ID.';
+        } else {
+          output = 'Unknown command. Try !cnc, !cnaem, !concours, !timer, or !help.';
+        }
+
+        document.getElementById('cmd-output').textContent = output;
+      }
+
+      function renderStaticTick() {
+        var nowMs = Date.now();
+        document.getElementById('morocco-now').textContent = formatMoroccoNow(nowMs);
+        renderEntry('cnc', currentDates.cnc, computeCountdown(currentDates.cnc, nowMs));
+        renderEntry('cnaem', currentDates.cnaem, computeCountdown(currentDates.cnaem, nowMs));
+        if (lastCommand && !lastCommand.toLowerCase().startsWith('!setdate')) {
+          runCommand(lastCommand, false);
+        }
+      }
+
+      async function fetchInitialDatesJson() {
+        try {
+          var res = await fetch('./dates.json');
+          if (!res.ok) return;
+          var data = await res.json();
+          if (data && data.cnc && data.cnaem) {
+            baseDates = data;
+            currentDates = JSON.parse(JSON.stringify(data));
+          }
+        } catch (e) {}
+      }
+
+      async function pollBackend() {
+        try {
+          var res = await fetch('./api/status');
+          if (!res.ok) {
+            throw new Error('No live bot API');
+          }
+          var data = await res.json();
+          if (!data || !data.dates) {
+            throw new Error('Invalid status payload');
+          }
+          serverMode = true;
+          document.getElementById('bot-status-wrap').style.display = 'inline';
+          document.getElementById('local-dates-card').style.display = 'none';
+          document.getElementById('morocco-now').textContent = data.moroccoNow;
+          document.getElementById('bot-status').textContent = data.status;
+
+          var errBox = document.getElementById('error-box');
+          if (data.lastError) {
+            errBox.style.display = 'block';
+            errBox.textContent = 'WhatsApp client notice: ' + data.lastError;
+          } else {
+            errBox.style.display = 'none';
+          }
+
+          var qrBox = document.getElementById('qr-box');
+          if (data.qrAscii) {
+            qrBox.style.display = 'block';
+            document.getElementById('qr-ascii').textContent = data.qrAscii;
+          } else {
+            qrBox.style.display = 'none';
+          }
+
+          currentDates.cnc = data.dates.cnc;
+          currentDates.cnaem = data.dates.cnaem;
+          renderEntry('cnc', data.dates.cnc, data.dates.cnc.countdown);
+          renderEntry('cnaem', data.dates.cnaem, data.dates.cnaem.countdown);
+          if (lastCommand && !lastCommand.toLowerCase().startsWith('!setdate')) {
+            runCommand(lastCommand, false);
+          }
+        } catch (e) {
+          if (serverMode === null) {
+            serverMode = false;
+            document.getElementById('bot-status-wrap').style.display = 'none';
+            document.getElementById('local-dates-card').style.display = 'block';
+            await fetchInitialDatesJson();
+            loadSavedStaticDates();
+            syncDateInputs();
+            renderStaticTick();
+          }
+        }
+      }
+
+      document.querySelectorAll('button[data-cmd]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var cmd = btn.getAttribute('data-cmd');
+          document.getElementById('cmd-input').value = cmd;
+          runCommand(cmd, true);
+        });
+      });
+
+      document.getElementById('cmd-form').addEventListener('submit', function (e) {
+        e.preventDefault();
+        runCommand(document.getElementById('cmd-input').value, true);
+      });
+
+      document.getElementById('copy-reply-btn').addEventListener('click', async function () {
+        var text = document.getElementById('cmd-output').textContent;
+        if (!text) return;
+        try {
+          await navigator.clipboard.writeText(text);
+          var btn = document.getElementById('copy-reply-btn');
+          btn.textContent = 'Copied!';
+          setTimeout(function () { btn.textContent = 'Copy Reply'; }, 1500);
+        } catch (e) {}
+      });
+
+      document.getElementById('save-dates-btn').addEventListener('click', function () {
+        var cncDate = document.getElementById('edit-cnc-date').value;
+        var cnaemDate = document.getElementById('edit-cnaem-date').value;
+        if (isValidCalendarDate(cncDate)) currentDates.cnc.date = cncDate;
+        if (isValidCalendarDate(cnaemDate)) currentDates.cnaem.date = cnaemDate;
+        saveStaticDates();
+        renderStaticTick();
+      });
+
+      document.getElementById('reset-dates-btn').addEventListener('click', function () {
+        try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+        currentDates = JSON.parse(JSON.stringify(baseDates));
+        syncDateInputs();
+        renderStaticTick();
+      });
+
+      pollBackend().then(function () {
+        setInterval(function () {
+          if (serverMode === true) {
+            pollBackend();
+          } else if (serverMode === false) {
+            renderStaticTick();
+          }
+        }, 1000);
+      });
+    })();
+  </script>
+</body>
+</html>

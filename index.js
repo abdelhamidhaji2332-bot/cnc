@@ -495,99 +495,7 @@ function getStatusPayload() {
   };
 }
 
-const STATUS_HTML = `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>CNC &amp; CNAEM WhatsApp Countdown Bot</title>
-  <style>
-    body { font-family: system-ui, -apple-system, sans-serif; max-width: 760px; margin: 2rem auto; padding: 0 1rem; color: #111; line-height: 1.5; }
-    h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
-    .meta { color: #555; font-size: 0.95rem; margin-bottom: 1.5rem; }
-    .card { border: 1px solid #ddd; border-radius: 6px; padding: 1rem 1.25rem; margin-bottom: 1rem; }
-    .card h2 { margin: 0 0 0.25rem 0; font-size: 1.15rem; }
-    .timer { font-size: 1.35rem; font-weight: 600; margin: 0.35rem 0; }
-    pre { background: #111; color: #fff; padding: 1rem; border-radius: 6px; overflow-x: auto; font-size: 10px; line-height: 1; display: inline-block; }
-    code { background: #f3f3f3; padding: 0.1rem 0.35rem; border-radius: 4px; }
-    ul { padding-left: 1.25rem; margin: 0.5rem 0 0 0; }
-  </style>
-</head>
-<body>
-  <h1>CNC &amp; CNAEM WhatsApp Countdown Bot</h1>
-  <div class="meta">Morocco Time: <strong id="morocco-now">Loading...</strong> &middot; Bot Status: <strong id="bot-status">initializing</strong></div>
-  <div id="error-box" class="card" style="display:none; border-color:#c00; color:#900;"></div>
-  <div id="qr-box" class="card" style="display:none;">
-    <h2>Link WhatsApp Device</h2>
-    <p>Open WhatsApp on your phone &rarr; <strong>Settings &rarr; Linked Devices &rarr; Link a Device</strong> and scan:</p>
-    <pre id="qr-ascii"></pre>
-  </div>
-  <div class="card">
-    <h2 id="cnc-title">CNC</h2>
-    <div id="cnc-target" class="meta" style="margin-bottom:0.25rem;"></div>
-    <div id="cnc-timer" class="timer"></div>
-    <div id="cnc-breakdown"></div>
-  </div>
-  <div class="card">
-    <h2 id="cnaem-title">CNAEM</h2>
-    <div id="cnaem-target" class="meta" style="margin-bottom:0.25rem;"></div>
-    <div id="cnaem-timer" class="timer"></div>
-    <div id="cnaem-breakdown"></div>
-  </div>
-  <div class="card">
-    <h2>WhatsApp Commands</h2>
-    <ul>
-      <li><code>!cnc</code> — Time remaining until CNC</li>
-      <li><code>!cnaem</code> — Time remaining until CNAEM</li>
-      <li><code>!concours</code> or <code>!timer</code> — Both countdowns together</li>
-      <li><code>!help</code> — Command list</li>
-      <li><code>!setdate cnc YYYY-MM-DD</code> / <code>!setdate cnaem YYYY-MM-DD</code> — Admin update</li>
-      <li><code>!groupid</code> — Print current chat ID</li>
-    </ul>
-  </div>
-  <script>
-    function renderEntry(prefix, entry) {
-      document.getElementById(prefix + '-title').textContent = entry.label + ' — ' + entry.fullName;
-      document.getElementById(prefix + '-target').textContent = 'Target: ' + entry.date + ' at ' + (entry.time || '08:00:00').slice(0, 5) + ' (Morocco UTC+1)';
-      var c = entry.countdown;
-      if (c.isPast) {
-        document.getElementById(prefix + '-timer').textContent = 'The exam date has arrived or passed. Good luck!';
-        document.getElementById(prefix + '-breakdown').textContent = '';
-      } else {
-        document.getElementById(prefix + '-timer').textContent = c.totalDays + 'd ' + c.hours + 'h ' + c.minutes + 'm ' + c.seconds + 's';
-        document.getElementById(prefix + '-breakdown').textContent = c.weeks + ' week' + (c.weeks === 1 ? '' : 's') + ' and ' + c.remainingDays + ' day' + (c.remainingDays === 1 ? '' : 's');
-      }
-    }
-    async function refresh() {
-      try {
-        var res = await fetch('/api/status');
-        if (!res.ok) return;
-        var data = await res.json();
-        document.getElementById('morocco-now').textContent = data.moroccoNow;
-        document.getElementById('bot-status').textContent = data.status;
-        var errBox = document.getElementById('error-box');
-        if (data.lastError) {
-          errBox.style.display = 'block';
-          errBox.textContent = 'WhatsApp client notice: ' + data.lastError;
-        } else {
-          errBox.style.display = 'none';
-        }
-        var qrBox = document.getElementById('qr-box');
-        if (data.qrAscii) {
-          qrBox.style.display = 'block';
-          document.getElementById('qr-ascii').textContent = data.qrAscii;
-        } else {
-          qrBox.style.display = 'none';
-        }
-        renderEntry('cnc', data.dates.cnc);
-        renderEntry('cnaem', data.dates.cnaem);
-      } catch (e) {}
-    }
-    refresh();
-    setInterval(refresh, 1000);
-  </script>
-</body>
-</html>`;
+const INDEX_HTML_FILE = path.join(__dirname, 'index.html');
 
 const server = http.createServer((req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
@@ -595,6 +503,17 @@ const server = http.createServer((req, res) => {
   if (urlPath === '/health') {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true, status: botState.status }));
+    return;
+  }
+
+  if (urlPath === '/dates.json') {
+    try {
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(loadDates(), null, 2));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ error: err.message }));
+    }
     return;
   }
 
@@ -609,8 +528,14 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-  res.end(STATUS_HTML);
+  try {
+    const html = fs.readFileSync(INDEX_HTML_FILE, 'utf8');
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(html);
+  } catch (err) {
+    res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' });
+    res.end('Unable to load index.html');
+  }
 });
 
 server.listen(PORT, HOST, () => {
