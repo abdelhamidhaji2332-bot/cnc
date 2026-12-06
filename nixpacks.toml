@@ -1,0 +1,11 @@
+[phases.setup]
+nixPkgs = ["nodejs_22", "chromium"]
+
+[phases.install]
+cmds = ["PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true npm ci --omit=dev || PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true npm install --omit=dev"]
+
+[phases.build]
+cmds = ["node --check index.js"]
+
+[start]
+cmd = "npm start"

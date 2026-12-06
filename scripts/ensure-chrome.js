@@ -1,6 +1,6 @@
 const fs = require('fs');
 const path = require('path');
-const { execSync } = require('child_process');
+const { execFileSync, execSync } = require('child_process');
 
 const projectRoot = path.resolve(__dirname, '..');
 const cacheDir = path.join(projectRoot, '.cache', 'puppeteer');
@@ -11,7 +11,24 @@ function ensureWorldReadable(dir) {
   } catch (_) {}
 }
 
+function canLaunchBinary(binPath) {
+  if (!binPath || !fs.existsSync(binPath)) {
+    return false;
+  }
+  try {
+    execFileSync(binPath, ['--version'], { stdio: 'ignore', timeout: 5000 });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 function main() {
+  if (process.env.PUPPETEER_SKIP_CHROMIUM_DOWNLOAD === 'true') {
+    console.log('PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true; skipping bundled Chrome check.');
+    return;
+  }
+
   fs.mkdirSync(cacheDir, { recursive: true });
   process.env.PUPPETEER_CACHE_DIR = cacheDir;
 
@@ -25,7 +42,7 @@ function main() {
   const puppeteer = require('puppeteer');
   const expectedExe = puppeteer.executablePath();
 
-  if (expectedExe && fs.existsSync(expectedExe)) {
+  if (canLaunchBinary(expectedExe)) {
     ensureWorldReadable(cacheDir);
     console.log(`Chrome ready at ${expectedExe}`);
     return;
@@ -37,15 +54,20 @@ function main() {
   if (fs.existsSync(rootChromeDir) && !fs.existsSync(localChromeDir)) {
     console.log(`Copying cached Chrome from ${rootChromeDir} to ${localChromeDir}...`);
     fs.cpSync(rootChromeDir, localChromeDir, { recursive: true });
-    if (fs.existsSync(expectedExe)) {
+    if (canLaunchBinary(expectedExe)) {
       ensureWorldReadable(cacheDir);
       console.log(`Chrome ready at ${expectedExe}`);
       return;
     }
   }
 
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+  const installCmd = isRoot
+    ? 'npx puppeteer browsers install chrome --install-deps'
+    : 'npx puppeteer browsers install chrome';
+
   console.log(`Installing Chrome into ${cacheDir}...`);
-  execSync('npx puppeteer browsers install chrome', {
+  execSync(installCmd, {
     cwd: projectRoot,
     stdio: 'inherit',
     env: {

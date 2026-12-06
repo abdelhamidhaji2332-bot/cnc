@@ -3,7 +3,7 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
-const { spawn } = require('child_process');
+const { execFileSync, spawn } = require('child_process');
 const qrcode = require('qrcode-terminal');
 const QRCodeMatrix = require('qrcode-terminal/vendor/QRCode');
 const QRErrorCorrectLevel = require('qrcode-terminal/vendor/QRCode/QRErrorCorrectLevel');
@@ -901,35 +901,79 @@ function findChromeInCache(cacheRoot) {
   return null;
 }
 
-function findExistingChrome() {
-  if (puppeteerOptions.executablePath && fs.existsSync(puppeteerOptions.executablePath)) {
-    return puppeteerOptions.executablePath;
+function findExecutableInPath(names) {
+  const pathDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const name of names) {
+    for (const dir of pathDirs) {
+      const candidate = path.join(dir, name);
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
   }
-  const bundled = puppeteer.executablePath();
-  if (bundled && fs.existsSync(bundled)) {
-    return bundled;
+  return null;
+}
+
+function canLaunchBinary(binPath) {
+  if (!binPath || !fs.existsSync(binPath)) {
+    return false;
   }
-  const candidates = [
+  try {
+    execFileSync(binPath, ['--version'], { stdio: 'ignore', timeout: 4000 });
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function getChromeCandidates() {
+  let bundled = null;
+  try {
+    bundled = puppeteer.executablePath();
+  } catch (_) {}
+  const fromPath = findExecutableInPath([
+    'chromium',
+    'chromium-browser',
+    'google-chrome',
+    'google-chrome-stable',
+  ]);
+  const raw = [
+    puppeteerOptions.executablePath,
+    fromPath,
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    bundled,
     findChromeInCache(PROJECT_CACHE_DIR),
     findChromeInCache('/root/.cache/puppeteer'),
     findChromeInCache(path.join(os.homedir(), '.cache', 'puppeteer')),
     findChromeInCache(path.join(os.tmpdir(), 'puppeteer-cache')),
-    '/usr/bin/google-chrome',
-    '/usr/bin/chromium',
-    '/usr/bin/chromium-browser',
   ];
-  return candidates.find((p) => p && fs.existsSync(p)) || null;
+  return Array.from(new Set(raw.filter((p) => p && fs.existsSync(p))));
+}
+
+function findLaunchableChrome() {
+  const candidates = getChromeCandidates();
+  for (const candidate of candidates) {
+    if (canLaunchBinary(candidate)) {
+      return candidate;
+    }
+  }
+  return null;
 }
 
 function installChromeAtRuntime(cacheDir) {
   return new Promise((resolve, reject) => {
     fs.mkdirSync(cacheDir, { recursive: true });
-    console.log(`Chrome not found in cache; downloading Chrome into ${cacheDir}...`);
+    console.log(`Installing Chrome and dependencies into ${cacheDir}...`);
+    const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
     const localPupBin = path.join(__dirname, 'node_modules', '.bin', 'puppeteer');
     const cmd = fs.existsSync(localPupBin) ? localPupBin : 'npx';
-    const args = fs.existsSync(localPupBin)
+    const baseArgs = fs.existsSync(localPupBin)
       ? ['browsers', 'install', 'chrome']
       : ['puppeteer', 'browsers', 'install', 'chrome'];
+    const args = isRoot ? [...baseArgs, '--install-deps'] : baseArgs;
     const child = spawn(cmd, args, {
       cwd: __dirname,
       stdio: 'inherit',
@@ -952,15 +996,21 @@ function installChromeAtRuntime(cacheDir) {
 }
 
 async function startWhatsAppClient() {
-  let executablePath = findExistingChrome();
+  let executablePath = findLaunchableChrome();
   if (!executablePath) {
     botState.status = 'installing_browser';
     const targetCacheDir = isWritableDir(PROJECT_CACHE_DIR)
       ? PROJECT_CACHE_DIR
       : path.join(os.tmpdir(), 'puppeteer-cache');
     process.env.PUPPETEER_CACHE_DIR = targetCacheDir;
-    executablePath = await installChromeAtRuntime(targetCacheDir);
+    const installed = await installChromeAtRuntime(targetCacheDir);
+    executablePath = canLaunchBinary(installed) ? installed : findLaunchableChrome();
     botState.status = 'initializing';
+  }
+  if (!executablePath) {
+    throw new Error(
+      'Chromium could not launch because required Linux shared libraries (e.g. libglib-2.0.so.0) are missing in this container. Deploy using the included Dockerfile or nixpacks.toml.'
+    );
   }
   if (executablePath) {
     puppeteerOptions.executablePath = executablePath;
