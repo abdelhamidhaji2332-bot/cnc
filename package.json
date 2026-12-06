@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node index.js",
     "start": "node index.js",
-    "build": "node --check index.js",
+    "build": "node scripts/ensure-chrome.js && node --check index.js",
     "lint": "node --check index.js"
   },
   "engines": {

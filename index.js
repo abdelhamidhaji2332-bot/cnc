@@ -1,7 +1,14 @@
 const fs = require('fs');
 const http = require('http');
+const os = require('os');
 const path = require('path');
+const { spawn } = require('child_process');
 const qrcode = require('qrcode-terminal');
+
+const PROJECT_CACHE_DIR = path.join(__dirname, '.cache', 'puppeteer');
+if (!process.env.PUPPETEER_CACHE_DIR && fs.existsSync(PROJECT_CACHE_DIR)) {
+  process.env.PUPPETEER_CACHE_DIR = PROJECT_CACHE_DIR;
+}
 
 if (
   process.env.PUPPETEER_EXECUTABLE_PATH &&
@@ -13,16 +20,65 @@ if (
   delete process.env.PUPPETEER_EXECUTABLE_PATH;
 }
 
+const puppeteer = require('puppeteer');
+
+// Guard whatsapp-web.js exposeFunctionIfAbsent against Puppeteer race conditions
+// when WhatsApp Web navigates/reloads (e.g. "window['onQRChangedEvent'] already exists!").
+const wwebjsPuppeteerUtil = require('whatsapp-web.js/src/util/Puppeteer');
+const origExposeFunctionIfAbsent = wwebjsPuppeteerUtil.exposeFunctionIfAbsent;
+wwebjsPuppeteerUtil.exposeFunctionIfAbsent = async function safeExposeFunctionIfAbsent(
+  page,
+  name,
+  fn
+) {
+  try {
+    return await origExposeFunctionIfAbsent(page, name, fn);
+  } catch (err) {
+    const msg = err && err.message ? err.message : String(err);
+    if (msg.includes('already exists')) {
+      return;
+    }
+    throw err;
+  }
+};
+
 const { Client, LocalAuth } = require('whatsapp-web.js');
+
+const origClientInject = Client.prototype.inject;
+Client.prototype.inject = function serializedInject(...args) {
+  const prev = this._injectQueue || Promise.resolve();
+  const next = prev
+    .catch(() => {})
+    .then(() => origClientInject.apply(this, args));
+  this._injectQueue = next;
+  return next;
+};
 
 const PORT = Number(process.env.PORT) || 3000;
 const HOST = '0.0.0.0';
+
+function isWritableDir(dirPath) {
+  try {
+    if (fs.existsSync(dirPath)) {
+      fs.accessSync(dirPath, fs.constants.W_OK | fs.constants.X_OK);
+      return true;
+    }
+    fs.accessSync(path.dirname(dirPath), fs.constants.W_OK | fs.constants.X_OK);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
 
 // ============================================================================
 // CONFIGURATION
 // ============================================================================
 
-const DATES_FILE = path.join(__dirname, 'dates.json');
+const BUNDLED_DATES_FILE = path.join(__dirname, 'dates.json');
+const TMP_DATES_FILE = path.join(os.tmpdir(), 'cnc-dates.json');
+const AUTH_DATA_PATH = isWritableDir(path.join(__dirname, '.wwebjs_auth'))
+  ? path.join(__dirname, '.wwebjs_auth')
+  : path.join(os.tmpdir(), 'cnc-wwebjs-auth');
 const MOROCCO_OFFSET = '+01:00';
 const COOLDOWN_MS = 5000; // 5-second per-chat cooldown for public commands
 
@@ -33,6 +89,9 @@ const ALLOWED_GROUPS = [];
 // Allow the bot owner (msg.fromMe) to test commands in personal/DM chats too.
 const ALLOW_OWNER_DM = true;
 
+// Allow other contacts to use public commands in direct (1-on-1) chats.
+const ALLOW_CONTACT_DM = true;
+
 // Per-chat cooldown tracker: Map<chatId, lastReplyTimestampMs>
 const chatCooldowns = new Map();
 
@@ -41,14 +100,22 @@ const chatCooldowns = new Map();
 // ============================================================================
 
 function loadDates() {
-  const raw = fs.readFileSync(DATES_FILE, 'utf8');
+  const filePath = fs.existsSync(TMP_DATES_FILE) ? TMP_DATES_FILE : BUNDLED_DATES_FILE;
+  const raw = fs.readFileSync(filePath, 'utf8');
   return JSON.parse(raw);
 }
 
 function saveDates(dates) {
-  const tempFile = `${DATES_FILE}.tmp`;
-  fs.writeFileSync(tempFile, `${JSON.stringify(dates, null, 2)}\n`, 'utf8');
-  fs.renameSync(tempFile, DATES_FILE);
+  const payload = `${JSON.stringify(dates, null, 2)}\n`;
+  let targetFile = BUNDLED_DATES_FILE;
+  try {
+    fs.accessSync(BUNDLED_DATES_FILE, fs.constants.W_OK);
+  } catch (_) {
+    targetFile = TMP_DATES_FILE;
+  }
+  const tempFile = `${targetFile}.tmp`;
+  fs.writeFileSync(tempFile, payload, 'utf8');
+  fs.renameSync(tempFile, targetFile);
 }
 
 function isValidCalendarDate(dateStr) {
@@ -177,7 +244,7 @@ if (
 
 const client = new Client({
   authStrategy: new LocalAuth({
-    dataPath: path.join(__dirname, '.wwebjs_auth'),
+    dataPath: AUTH_DATA_PATH,
   }),
   puppeteer: puppeteerOptions,
 });
@@ -228,6 +295,34 @@ client.on('disconnected', (reason) => {
 // MESSAGE HANDLER (message_create handles both msg.fromMe and group members)
 // ============================================================================
 
+function resolveChatId(msg) {
+  const direct = msg.fromMe ? msg.to : msg.from;
+  if (direct) {
+    return direct;
+  }
+  if (msg.id && msg.id.remote) {
+    return typeof msg.id.remote === 'string'
+      ? msg.id.remote
+      : msg.id.remote._serialized || msg.id.remote.$1 || null;
+  }
+  return null;
+}
+
+async function safeReply(msg, chatId, text) {
+  try {
+    return await msg.reply(text, chatId, { sendSeen: false });
+  } catch (replyErr) {
+    console.warn(`msg.reply failed for ${chatId}, falling back to sendMessage:`, replyErr?.message || replyErr);
+  }
+  try {
+    return await client.sendMessage(chatId, text, { sendSeen: false });
+  } catch (sendErr) {
+    console.warn(`client.sendMessage failed for ${chatId}, falling back to chat.sendMessage:`, sendErr?.message || sendErr);
+    const chat = await msg.getChat();
+    return await chat.sendMessage(text, { sendSeen: false });
+  }
+}
+
 client.on('message_create', async (msg) => {
   try {
     const rawBody = (msg.body || '').trim();
@@ -253,8 +348,13 @@ client.on('message_create', async (msg) => {
     }
 
     // Identify conversation ID cleanly for both outgoing (fromMe) and incoming messages
-    const chatId = msg.fromMe ? msg.to : msg.from;
-    if (!chatId) {
+    const chatId = resolveChatId(msg);
+    if (
+      !chatId ||
+      msg.isStatus ||
+      chatId === 'status@broadcast' ||
+      chatId.endsWith('@newsletter')
+    ) {
       return;
     }
 
@@ -266,7 +366,7 @@ client.on('message_create', async (msg) => {
         return;
       }
       const label = isGroup ? 'Group ID' : 'Chat ID';
-      await msg.reply(`*${label}:* \`${chatId}\``);
+      await safeReply(msg, chatId, `*${label}:* \`${chatId}\``);
       return;
     }
 
@@ -279,7 +379,9 @@ client.on('message_create', async (msg) => {
       const newDate = parts[2] || '';
 
       if ((targetKey !== 'cnc' && targetKey !== 'cnaem') || !isValidCalendarDate(newDate)) {
-        await msg.reply(
+        await safeReply(
+          msg,
+          chatId,
           [
             '*Invalid syntax.*',
             'Usage:',
@@ -295,7 +397,9 @@ client.on('message_create', async (msg) => {
       saveDates(dates);
 
       const nowMs = Date.now();
-      await msg.reply(
+      await safeReply(
+        msg,
+        chatId,
         [
           `*Updated ${dates[targetKey].label} date to ${newDate} (Morocco UTC+1).*`,
           '',
@@ -307,12 +411,12 @@ client.on('message_create', async (msg) => {
 
     // Public command scope check:
     // - Always allow in groups (filtered by ALLOWED_GROUPS if non-empty)
-    // - Allow owner to test in personal DM if ALLOW_OWNER_DM is true
+    // - Allow DMs from contacts (ALLOW_CONTACT_DM) and owner self/DM chats (ALLOW_OWNER_DM)
     if (isGroup) {
       if (ALLOWED_GROUPS.length > 0 && !ALLOWED_GROUPS.includes(chatId)) {
         return;
       }
-    } else if (!(msg.fromMe && ALLOW_OWNER_DM)) {
+    } else if (!ALLOW_CONTACT_DM && !(msg.fromMe && ALLOW_OWNER_DM)) {
       return;
     }
 
@@ -327,14 +431,18 @@ client.on('message_create', async (msg) => {
     const dates = loadDates();
 
     if (command === '!cnc') {
-      await msg.reply(
+      await safeReply(
+        msg,
+        chatId,
         `${formatSingleCountdown(dates.cnc, nowMs)}\n\n_Morocco Time: ${formatMoroccoNow(nowMs)}_`
       );
       return;
     }
 
     if (command === '!cnaem') {
-      await msg.reply(
+      await safeReply(
+        msg,
+        chatId,
         `${formatSingleCountdown(dates.cnaem, nowMs)}\n\n_Morocco Time: ${formatMoroccoNow(nowMs)}_`
       );
       return;
@@ -350,12 +458,12 @@ client.on('message_create', async (msg) => {
         '',
         `_Morocco Time: ${formatMoroccoNow(nowMs)}_`,
       ].join('\n');
-      await msg.reply(response);
+      await safeReply(msg, chatId, response);
       return;
     }
 
     if (command === '!help') {
-      await msg.reply(formatHelpMessage());
+      await safeReply(msg, chatId, formatHelpMessage());
     }
   } catch (err) {
     console.error('Error handling message_create:', err);
@@ -529,7 +637,7 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));
 
 function cleanStaleChromeLocks() {
-  const sessionDir = path.join(__dirname, '.wwebjs_auth', 'session');
+  const sessionDir = path.join(AUTH_DATA_PATH, 'session');
   const lockPath = path.join(sessionDir, 'SingletonLock');
   try {
     const target = fs.readlinkSync(lockPath);
@@ -560,9 +668,124 @@ function cleanStaleChromeLocks() {
   } catch (_) {}
 }
 
+function findChromeInCache(cacheRoot) {
+  const chromeBase = path.join(cacheRoot, 'chrome');
+  if (!fs.existsSync(chromeBase)) {
+    return null;
+  }
+  try {
+    for (const entry of fs.readdirSync(chromeBase)) {
+      const candidate = path.join(chromeBase, entry, 'chrome-linux64', 'chrome');
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+function findExistingChrome() {
+  if (puppeteerOptions.executablePath && fs.existsSync(puppeteerOptions.executablePath)) {
+    return puppeteerOptions.executablePath;
+  }
+  const bundled = puppeteer.executablePath();
+  if (bundled && fs.existsSync(bundled)) {
+    return bundled;
+  }
+  const candidates = [
+    findChromeInCache(PROJECT_CACHE_DIR),
+    findChromeInCache('/root/.cache/puppeteer'),
+    findChromeInCache(path.join(os.homedir(), '.cache', 'puppeteer')),
+    findChromeInCache(path.join(os.tmpdir(), 'puppeteer-cache')),
+    '/usr/bin/google-chrome',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+  ];
+  return candidates.find((p) => p && fs.existsSync(p)) || null;
+}
+
+function installChromeAtRuntime(cacheDir) {
+  return new Promise((resolve, reject) => {
+    fs.mkdirSync(cacheDir, { recursive: true });
+    console.log(`Chrome not found in cache; downloading Chrome into ${cacheDir}...`);
+    const localPupBin = path.join(__dirname, 'node_modules', '.bin', 'puppeteer');
+    const cmd = fs.existsSync(localPupBin) ? localPupBin : 'npx';
+    const args = fs.existsSync(localPupBin)
+      ? ['browsers', 'install', 'chrome']
+      : ['puppeteer', 'browsers', 'install', 'chrome'];
+    const child = spawn(cmd, args, {
+      cwd: __dirname,
+      stdio: 'inherit',
+      env: {
+        ...process.env,
+        HOME: os.tmpdir(),
+        npm_config_cache: path.join(os.tmpdir(), 'npm-cache'),
+        PUPPETEER_CACHE_DIR: cacheDir,
+      },
+    });
+    child.on('error', reject);
+    child.on('exit', (code) => {
+      if (code === 0) {
+        resolve(findChromeInCache(cacheDir));
+      } else {
+        reject(new Error(`puppeteer browsers install chrome exited with code ${code}`));
+      }
+    });
+  });
+}
+
+async function startWhatsAppClient() {
+  let executablePath = findExistingChrome();
+  if (!executablePath) {
+    botState.status = 'installing_browser';
+    const targetCacheDir = isWritableDir(PROJECT_CACHE_DIR)
+      ? PROJECT_CACHE_DIR
+      : path.join(os.tmpdir(), 'puppeteer-cache');
+    process.env.PUPPETEER_CACHE_DIR = targetCacheDir;
+    executablePath = await installChromeAtRuntime(targetCacheDir);
+    botState.status = 'initializing';
+  }
+  if (executablePath) {
+    puppeteerOptions.executablePath = executablePath;
+    if (client.options && client.options.puppeteer) {
+      client.options.puppeteer.executablePath = executablePath;
+    }
+  }
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    cleanStaleChromeLocks();
+    try {
+      await client.initialize();
+      return;
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err);
+      if (
+        attempt === 1 &&
+        (msg.includes('Execution context was destroyed') ||
+          msg.includes('already exists'))
+      ) {
+        console.warn('WhatsApp Web navigated during startup; retrying initialization...');
+        try {
+          await client.destroy();
+        } catch (_) {}
+        await new Promise((r) => setTimeout(r, 2000));
+        continue;
+      }
+      throw err;
+    }
+  }
+}
+
+process.on('unhandledRejection', (reason) => {
+  const msg = reason && reason.message ? reason.message : String(reason);
+  if (msg.includes('already exists') || msg.includes('Execution context was destroyed')) {
+    console.warn('Ignored transient WhatsApp Web rejection:', msg);
+    return;
+  }
+  console.error('Unhandled rejection:', reason);
+});
+
 console.log('Starting CNC & CNAEM WhatsApp Countdown Bot...');
-cleanStaleChromeLocks();
-client.initialize().catch((err) => {
+startWhatsAppClient().catch((err) => {
   botState.status = 'error';
   botState.lastError = err && err.message ? err.message : String(err);
   console.error('WhatsApp client initialization error:', err);

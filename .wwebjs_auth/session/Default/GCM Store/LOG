@@ -1,3 +1,2 @@
-2026/12/05-23:27:24.548 34e Reusing MANIFEST /app/applet/.wwebjs_auth/session/Default/GCM Store/MANIFEST-000001
-2026/12/05-23:27:24.549 34e Recovering log #3
-2026/12/05-23:27:24.549 34e Reusing old log /app/applet/.wwebjs_auth/session/Default/GCM Store/000003.log 
+2026/12/06-01:14:17.097 19b Creating DB /app/applet/.wwebjs_auth/session/Default/GCM Store since it was missing.
+2026/12/06-01:14:17.098 19b Reusing MANIFEST /app/applet/.wwebjs_auth/session/Default/GCM Store/MANIFEST-000001
