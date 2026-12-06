@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>CNC &amp; CNAEM Countdown Bot</title>
-  <meta name="description" content="Live countdown timer for CNC and CNAEM exams in Morocco time (UTC+01:00) with interactive WhatsApp bot commands." />
+  <meta name="description" content="Live countdown timer for CNC and CNAEM exams in Morocco time (UTC+01:00) with WhatsApp QR and phone-number pairing." />
   <style>
     body {
       font-family: system-ui, -apple-system, sans-serif;
@@ -15,8 +15,9 @@
       line-height: 1.5;
       background: #fff;
     }
-    h1 { font-size: 1.5rem; margin-bottom: 0.25rem; }
+    h1 { font-size: 1.5rem; margin: 0 0 0.25rem 0; }
     .meta { color: #555; font-size: 0.95rem; margin-bottom: 1.25rem; }
+    .topbar { display: flex; justify-content: space-between; align-items: flex-start; gap: 1rem; }
     .card {
       border: 1px solid #ddd;
       border-radius: 6px;
@@ -34,6 +35,7 @@
       font-size: 10px;
       line-height: 1;
       display: inline-block;
+      margin: 0.5rem 0;
     }
     pre.reply {
       background: #f6f8fa;
@@ -45,12 +47,26 @@
       font-size: 0.9rem;
       margin: 0.75rem 0 0 0;
     }
+    .pairing-code-box {
+      background: #f6f8fa;
+      border: 1px solid #ccc;
+      border-radius: 6px;
+      padding: 0.85rem 1rem;
+      margin-top: 0.75rem;
+    }
+    .pairing-code-value {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 1.65rem;
+      font-weight: 700;
+      letter-spacing: 0.14em;
+      margin: 0.25rem 0;
+    }
     code { background: #f3f3f3; padding: 0.1rem 0.35rem; border-radius: 4px; }
     ul { padding-left: 1.25rem; margin: 0.5rem 0 0 0; }
     .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 0.5rem; }
-    button, input[type="text"], input[type="date"] {
+    button, input[type="text"], input[type="password"], input[type="tel"], input[type="date"] {
       font: inherit;
-      padding: 0.4rem 0.65rem;
+      padding: 0.45rem 0.7rem;
       border: 1px solid #ccc;
       border-radius: 4px;
       background: #fff;
@@ -58,87 +74,128 @@
     }
     button { cursor: pointer; background: #f5f5f5; }
     button:hover { background: #eaeaea; }
-    input[type="text"] { flex: 1 1 220px; }
+    button:disabled { opacity: 0.6; cursor: not-allowed; }
+    input[type="text"], input[type="password"], input[type="tel"] { flex: 1 1 220px; }
     label { font-size: 0.9rem; color: #333; }
     .note { font-size: 0.88rem; color: #555; margin-top: 0.5rem; }
+    .error-text { color: #a00; font-size: 0.92rem; margin-top: 0.5rem; }
+    .divider { border: 0; border-top: 1px solid #e5e5e5; margin: 1rem 0; }
   </style>
 </head>
 <body>
-  <h1>CNC &amp; CNAEM Countdown Bot</h1>
-  <div class="meta">
-    Morocco Time: <strong id="morocco-now">Loading...</strong>
-    <span id="bot-status-wrap" style="display:none;"> &middot; Bot Status: <strong id="bot-status">initializing</strong></span>
-  </div>
-
-  <div id="error-box" class="card" style="display:none; border-color:#c00; color:#900;"></div>
-
-  <div id="qr-box" class="card" style="display:none;">
-    <h2>Link WhatsApp Device</h2>
-    <p>Open WhatsApp on your phone &rarr; <strong>Settings &rarr; Linked Devices &rarr; Link a Device</strong> and scan:</p>
-    <pre id="qr-ascii" class="qr"></pre>
-  </div>
-
-  <div class="card">
-    <h2 id="cnc-title">CNC — Concours National Commun</h2>
-    <div id="cnc-target" class="meta" style="margin-bottom:0.25rem;"></div>
-    <div id="cnc-timer" class="timer"></div>
-    <div id="cnc-breakdown"></div>
-  </div>
-
-  <div class="card">
-    <h2 id="cnaem-title">CNAEM — Concours National d'Accès aux Écoles de Management</h2>
-    <div id="cnaem-target" class="meta" style="margin-bottom:0.25rem;"></div>
-    <div id="cnaem-timer" class="timer"></div>
-    <div id="cnaem-breakdown"></div>
-  </div>
-
-  <div class="card">
-    <h2>Interactive Bot Commands</h2>
-    <div class="row">
-      <button type="button" data-cmd="!cnc">!cnc</button>
-      <button type="button" data-cmd="!cnaem">!cnaem</button>
-      <button type="button" data-cmd="!concours">!concours</button>
-      <button type="button" data-cmd="!timer">!timer</button>
-      <button type="button" data-cmd="!help">!help</button>
-    </div>
-    <form id="cmd-form" class="row">
-      <input id="cmd-input" type="text" value="!concours" aria-label="Bot command" placeholder="Type a command, e.g. !cnc or !setdate cnc 2027-06-01" />
-      <button type="submit">Run</button>
-      <button type="button" id="copy-reply-btn">Copy Reply</button>
+  <div id="auth-gate" class="card" style="display:none; max-width:440px; margin:4rem auto;">
+    <h1>CNC &amp; CNAEM Countdown Bot</h1>
+    <p class="note">Enter the access password to view the countdowns and connect WhatsApp.</p>
+    <form id="login-form" class="row">
+      <input id="login-password" type="password" autocomplete="current-password" placeholder="Website password" required />
+      <button id="login-btn" type="submit">Unlock</button>
     </form>
-    <pre id="cmd-output" class="reply"></pre>
+    <div id="login-error" class="error-text" style="display:none;"></div>
   </div>
 
-  <div id="local-dates-card" class="card" style="display:none;">
-    <h2>Exam Dates (Browser Storage)</h2>
-    <div class="row">
-      <label>CNC: <input type="date" id="edit-cnc-date" /></label>
-      <label>CNAEM: <input type="date" id="edit-cnaem-date" /></label>
-      <button type="button" id="save-dates-btn">Save Dates</button>
-      <button type="button" id="reset-dates-btn">Reset Defaults</button>
+  <div id="app-shell" style="display:none;">
+    <div class="topbar">
+      <div>
+        <h1>CNC &amp; CNAEM Countdown Bot</h1>
+        <div class="meta">
+          Morocco Time: <strong id="morocco-now">Loading...</strong>
+          <span id="bot-status-wrap" style="display:none;"> &middot; Bot Status: <strong id="bot-status">initializing</strong></span>
+        </div>
+      </div>
+      <button type="button" id="logout-btn">Lock</button>
     </div>
-    <p class="note">
-      Running in static mode (GitHub Pages). Custom dates are saved locally in your browser.
-      To connect a live WhatsApp account for group/DM auto-replies, run the Node.js bot server (<code>npm start</code>).
-    </p>
-  </div>
 
-  <div class="card">
-    <h2>WhatsApp Commands</h2>
-    <ul>
-      <li><code>!cnc</code> — Time remaining until CNC</li>
-      <li><code>!cnaem</code> — Time remaining until CNAEM</li>
-      <li><code>!concours</code> or <code>!timer</code> — Both countdowns together</li>
-      <li><code>!help</code> — Command list</li>
-      <li><code>!setdate cnc YYYY-MM-DD</code> / <code>!setdate cnaem YYYY-MM-DD</code> — Update exam date</li>
-      <li><code>!groupid</code> — Print current chat ID (live WhatsApp bot only)</li>
-    </ul>
+    <div id="error-box" class="card" style="display:none; border-color:#c00; color:#900;"></div>
+
+    <div id="link-card" class="card" style="display:none;">
+      <h2>Connect WhatsApp Bot</h2>
+      <div id="qr-section" style="display:none;">
+        <p style="margin:0.35rem 0;"><strong>Option 1 — Scan QR Code:</strong> Open WhatsApp &rarr; <strong>Settings &rarr; Linked Devices &rarr; Link a Device</strong></p>
+        <pre id="qr-ascii" class="qr"></pre>
+      </div>
+      <hr id="link-divider" class="divider" style="display:none;" />
+      <div>
+        <p style="margin:0.25rem 0;"><strong>Option 2 — Link With Phone Number:</strong> Enter your WhatsApp number with country code (no <code>+</code> or spaces, e.g. <code>212612345678</code>) to receive a pairing code.</p>
+        <form id="pair-form" class="row">
+          <input id="pair-phone" type="tel" placeholder="e.g. 212612345678" aria-label="WhatsApp phone number" required />
+          <button id="pair-btn" type="submit">Send Code</button>
+          <button id="cancel-pair-btn" type="button" style="display:none;">Use QR Code</button>
+        </form>
+        <div id="pair-error" class="error-text" style="display:none;"></div>
+        <div id="pairing-code-box" class="pairing-code-box" style="display:none;">
+          <div style="font-size:0.9rem; color:#444;">Enter this code in WhatsApp (<strong>Linked Devices &rarr; Link a Device &rarr; Link with phone number instead</strong>):</div>
+          <div id="pairing-code-value" class="pairing-code-value"></div>
+          <div id="pairing-phone-label" class="note" style="margin-top:0.15rem;"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 id="cnc-title">CNC — Concours National Commun</h2>
+      <div id="cnc-target" class="meta" style="margin-bottom:0.25rem;"></div>
+      <div id="cnc-timer" class="timer"></div>
+      <div id="cnc-breakdown"></div>
+    </div>
+
+    <div class="card">
+      <h2 id="cnaem-title">CNAEM — Concours National d'Accès aux Écoles de Management</h2>
+      <div id="cnaem-target" class="meta" style="margin-bottom:0.25rem;"></div>
+      <div id="cnaem-timer" class="timer"></div>
+      <div id="cnaem-breakdown"></div>
+    </div>
+
+    <div class="card">
+      <h2>Interactive Bot Commands</h2>
+      <div class="row">
+        <button type="button" data-cmd="!cnc">!cnc</button>
+        <button type="button" data-cmd="!cnaem">!cnaem</button>
+        <button type="button" data-cmd="!concours">!concours</button>
+        <button type="button" data-cmd="!timer">!timer</button>
+        <button type="button" data-cmd="!help">!help</button>
+      </div>
+      <form id="cmd-form" class="row">
+        <input id="cmd-input" type="text" value="!concours" aria-label="Bot command" placeholder="Type a command, e.g. !cnc or !setdate cnc 2027-06-01" />
+        <button type="submit">Run</button>
+        <button type="button" id="copy-reply-btn">Copy Reply</button>
+      </form>
+      <pre id="cmd-output" class="reply"></pre>
+    </div>
+
+    <div id="local-dates-card" class="card" style="display:none;">
+      <h2>Exam Dates &amp; Hosting Note</h2>
+      <div class="row">
+        <label>CNC: <input type="date" id="edit-cnc-date" /></label>
+        <label>CNAEM: <input type="date" id="edit-cnaem-date" /></label>
+        <button type="button" id="save-dates-btn">Save Dates</button>
+        <button type="button" id="reset-dates-btn">Reset Defaults</button>
+      </div>
+      <p class="note">
+        Static hosting mode detected (no persistent Node.js bot API on this host). Custom dates are saved in your browser.
+        Live WhatsApp QR codes, phone-number pairing codes, and 24/7 group auto-replies require running the Node.js server (<code>npm start</code>) on a persistent Node host (Vercel serverless and GitHub Pages only serve static pages).
+      </p>
+    </div>
+
+    <div class="card">
+      <h2>WhatsApp Commands</h2>
+      <ul>
+        <li><code>!cnc</code> — Time remaining until CNC</li>
+        <li><code>!cnaem</code> — Time remaining until CNAEM</li>
+        <li><code>!concours</code> or <code>!timer</code> — Both countdowns together</li>
+        <li><code>!help</code> — Command list</li>
+        <li><code>!setdate cnc YYYY-MM-DD</code> / <code>!setdate cnaem YYYY-MM-DD</code> — Update exam date</li>
+        <li><code>!groupid</code> — Print current chat ID (live WhatsApp bot only)</li>
+      </ul>
+    </div>
   </div>
 
   <script>
     (function () {
       var MOROCCO_OFFSET = '+01:00';
       var STORAGE_KEY = 'cnc_cnaem_dates_v1';
+      var TOKEN_KEY = 'cnc_auth_token_v1';
+      var STATIC_AUTH_KEY = 'cnc_static_unlocked_v1';
+      var STATIC_PASSWORD_SHA256 = '1804b28554e0b1578f308cb1474e1d6ccda1eb57e8d9bccb2c381f67d017a597';
+
       var DEFAULT_DATES = {
         cnc: {
           label: 'CNC',
@@ -158,8 +215,56 @@
 
       var baseDates = JSON.parse(JSON.stringify(DEFAULT_DATES));
       var currentDates = JSON.parse(JSON.stringify(DEFAULT_DATES));
-      var serverMode = null; // null = probing, true = Node backend, false = static GitHub Pages
+      var serverMode = null; // null = unknown, true = Node backend, false = static host
+      var unlocked = false;
       var lastCommand = '!concours';
+      var pollTimer = null;
+
+      function getToken() {
+        try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }
+      }
+
+      function setToken(token) {
+        try {
+          if (token) sessionStorage.setItem(TOKEN_KEY, token);
+          else sessionStorage.removeItem(TOKEN_KEY);
+        } catch (e) {}
+      }
+
+      function authHeaders(extra) {
+        var headers = extra ? Object.assign({}, extra) : {};
+        var token = getToken();
+        if (token) headers['Authorization'] = 'Bearer ' + token;
+        return headers;
+      }
+
+      async function sha256Hex(str) {
+        var bytes = new TextEncoder().encode(str);
+        var buf = await crypto.subtle.digest('SHA-256', bytes);
+        return Array.from(new Uint8Array(buf)).map(function (b) {
+          return b.toString(16).padStart(2, '0');
+        }).join('');
+      }
+
+      function showAuthGate(msg) {
+        unlocked = false;
+        document.getElementById('auth-gate').style.display = 'block';
+        document.getElementById('app-shell').style.display = 'none';
+        var errEl = document.getElementById('login-error');
+        if (msg) {
+          errEl.style.display = 'block';
+          errEl.textContent = msg;
+        } else {
+          errEl.style.display = 'none';
+        }
+      }
+
+      function showAppShell() {
+        unlocked = true;
+        document.getElementById('auth-gate').style.display = 'none';
+        document.getElementById('app-shell').style.display = 'block';
+        document.getElementById('login-error').style.display = 'none';
+      }
 
       function isValidCalendarDate(dateStr) {
         if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return false;
@@ -248,6 +353,12 @@
         ].join('\n');
       }
 
+      function formatPairingCodeDisplay(code) {
+        if (!code) return '';
+        var clean = String(code).trim();
+        return clean.length === 8 ? clean.slice(0, 4) + '-' + clean.slice(4) : clean;
+      }
+
       function renderEntry(prefix, entry, countdown) {
         document.getElementById(prefix + '-title').textContent = entry.label + ' — ' + entry.fullName;
         document.getElementById(prefix + '-target').textContent =
@@ -322,7 +433,7 @@
           if ((key !== 'cnc' && key !== 'cnaem') || !isValidCalendarDate(newDate)) {
             output = '*Invalid syntax.*\nUsage:\n• `!setdate cnc YYYY-MM-DD`\n• `!setdate cnaem YYYY-MM-DD`';
           } else if (serverMode === true) {
-            output = 'Use `!setdate ' + key + ' ' + newDate + '` in WhatsApp to update dates.json on the live bot.';
+            output = 'Send `!setdate ' + key + ' ' + newDate + '` in WhatsApp to update dates.json on the live bot.';
           } else {
             if (allowMutation) {
               currentDates[key].date = newDate;
@@ -343,6 +454,7 @@
       }
 
       function renderStaticTick() {
+        if (!unlocked) return;
         var nowMs = Date.now();
         document.getElementById('morocco-now').textContent = formatMoroccoNow(nowMs);
         renderEntry('cnc', currentDates.cnc, computeCountdown(currentDates.cnc, nowMs));
@@ -364,57 +476,207 @@
         } catch (e) {}
       }
 
+      function applyLiveStatus(data) {
+        showAppShell();
+        document.getElementById('bot-status-wrap').style.display = 'inline';
+        document.getElementById('local-dates-card').style.display = 'none';
+        document.getElementById('morocco-now').textContent = data.moroccoNow;
+        document.getElementById('bot-status').textContent = data.status;
+
+        var errBox = document.getElementById('error-box');
+        if (data.lastError) {
+          errBox.style.display = 'block';
+          errBox.textContent = 'WhatsApp client notice: ' + data.lastError;
+        } else {
+          errBox.style.display = 'none';
+        }
+
+        var linkCard = document.getElementById('link-card');
+        var qrSection = document.getElementById('qr-section');
+        var linkDivider = document.getElementById('link-divider');
+        var codeBox = document.getElementById('pairing-code-box');
+        var cancelBtn = document.getElementById('cancel-pair-btn');
+
+        var needsLink = data.status === 'qr' || data.status === 'pairing_code';
+        linkCard.style.display = needsLink ? 'block' : 'none';
+
+        if (data.qrAscii && data.status !== 'pairing_code') {
+          qrSection.style.display = 'block';
+          linkDivider.style.display = 'block';
+          document.getElementById('qr-ascii').textContent = data.qrAscii;
+        } else {
+          qrSection.style.display = 'none';
+          linkDivider.style.display = 'none';
+        }
+
+        if (data.pairingCode) {
+          codeBox.style.display = 'block';
+          cancelBtn.style.display = 'inline-block';
+          document.getElementById('pairing-code-value').textContent = formatPairingCodeDisplay(data.pairingCode);
+          document.getElementById('pairing-phone-label').textContent =
+            data.pairingPhone ? ('Requested for +' + data.pairingPhone) : '';
+        } else {
+          codeBox.style.display = 'none';
+          cancelBtn.style.display = 'none';
+        }
+
+        currentDates.cnc = data.dates.cnc;
+        currentDates.cnaem = data.dates.cnaem;
+        renderEntry('cnc', data.dates.cnc, data.dates.cnc.countdown);
+        renderEntry('cnaem', data.dates.cnaem, data.dates.cnaem.countdown);
+        if (lastCommand && !lastCommand.toLowerCase().startsWith('!setdate')) {
+          runCommand(lastCommand, false);
+        }
+      }
+
+      async function enterStaticMode() {
+        serverMode = false;
+        try {
+          if (sessionStorage.getItem(STATIC_AUTH_KEY) === '1') {
+            showAppShell();
+            document.getElementById('bot-status-wrap').style.display = 'none';
+            document.getElementById('link-card').style.display = 'none';
+            document.getElementById('local-dates-card').style.display = 'block';
+            await fetchInitialDatesJson();
+            loadSavedStaticDates();
+            syncDateInputs();
+            renderStaticTick();
+            return;
+          }
+        } catch (e) {}
+        showAuthGate('');
+      }
+
       async function pollBackend() {
         try {
-          var res = await fetch('./api/status');
+          var res = await fetch('./api/status', {
+            credentials: 'include',
+            headers: authHeaders()
+          });
+          if (res.status === 401) {
+            serverMode = true;
+            setToken('');
+            showAuthGate('');
+            return;
+          }
           if (!res.ok) {
-            throw new Error('No live bot API');
+            throw new Error('Static host');
+          }
+          var ct = res.headers.get('content-type') || '';
+          if (!ct.includes('application/json')) {
+            throw new Error('Non-JSON response');
           }
           var data = await res.json();
           if (!data || !data.dates) {
             throw new Error('Invalid status payload');
           }
           serverMode = true;
-          document.getElementById('bot-status-wrap').style.display = 'inline';
-          document.getElementById('local-dates-card').style.display = 'none';
-          document.getElementById('morocco-now').textContent = data.moroccoNow;
-          document.getElementById('bot-status').textContent = data.status;
-
-          var errBox = document.getElementById('error-box');
-          if (data.lastError) {
-            errBox.style.display = 'block';
-            errBox.textContent = 'WhatsApp client notice: ' + data.lastError;
-          } else {
-            errBox.style.display = 'none';
-          }
-
-          var qrBox = document.getElementById('qr-box');
-          if (data.qrAscii) {
-            qrBox.style.display = 'block';
-            document.getElementById('qr-ascii').textContent = data.qrAscii;
-          } else {
-            qrBox.style.display = 'none';
-          }
-
-          currentDates.cnc = data.dates.cnc;
-          currentDates.cnaem = data.dates.cnaem;
-          renderEntry('cnc', data.dates.cnc, data.dates.cnc.countdown);
-          renderEntry('cnaem', data.dates.cnaem, data.dates.cnaem.countdown);
-          if (lastCommand && !lastCommand.toLowerCase().startsWith('!setdate')) {
-            runCommand(lastCommand, false);
-          }
+          applyLiveStatus(data);
         } catch (e) {
           if (serverMode === null) {
-            serverMode = false;
-            document.getElementById('bot-status-wrap').style.display = 'none';
-            document.getElementById('local-dates-card').style.display = 'block';
-            await fetchInitialDatesJson();
-            loadSavedStaticDates();
-            syncDateInputs();
-            renderStaticTick();
+            await enterStaticMode();
           }
         }
       }
+
+      document.getElementById('login-form').addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var pw = document.getElementById('login-password').value;
+        var btn = document.getElementById('login-btn');
+        btn.disabled = true;
+        try {
+          if (serverMode === false) {
+            var digest = await sha256Hex(pw);
+            if (digest !== STATIC_PASSWORD_SHA256) {
+              showAuthGate('Incorrect password.');
+              return;
+            }
+            try { sessionStorage.setItem(STATIC_AUTH_KEY, '1'); } catch (err) {}
+            document.getElementById('login-password').value = '';
+            await enterStaticMode();
+            return;
+          }
+
+          var res = await fetch('./api/login', {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ password: pw })
+          });
+          var data = await res.json().catch(function () { return {}; });
+          if (!res.ok) {
+            showAuthGate(data.error || 'Incorrect password.');
+            return;
+          }
+          if (data.token) {
+            setToken(data.token);
+          }
+          document.getElementById('login-password').value = '';
+          await pollBackend();
+        } catch (err) {
+          showAuthGate('Login failed. Please try again.');
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById('logout-btn').addEventListener('click', async function () {
+        setToken('');
+        try { sessionStorage.removeItem(STATIC_AUTH_KEY); } catch (e) {}
+        if (serverMode === true) {
+          try {
+            await fetch('./api/logout', { method: 'POST', credentials: 'include' });
+          } catch (e) {}
+        }
+        showAuthGate('');
+      });
+
+      document.getElementById('pair-form').addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var phone = document.getElementById('pair-phone').value;
+        var errEl = document.getElementById('pair-error');
+        var btn = document.getElementById('pair-btn');
+        errEl.style.display = 'none';
+        btn.disabled = true;
+        btn.textContent = 'Requesting...';
+        try {
+          var res = await fetch('./api/pair', {
+            method: 'POST',
+            credentials: 'include',
+            headers: authHeaders({ 'Content-Type': 'application/json' }),
+            body: JSON.stringify({ phoneNumber: phone })
+          });
+          var data = await res.json().catch(function () { return {}; });
+          if (!res.ok) {
+            errEl.style.display = 'block';
+            errEl.textContent = data.error || 'Could not generate pairing code.';
+            return;
+          }
+          await pollBackend();
+        } catch (err) {
+          errEl.style.display = 'block';
+          errEl.textContent = 'Network error while requesting pairing code.';
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Send Code';
+        }
+      });
+
+      document.getElementById('cancel-pair-btn').addEventListener('click', async function () {
+        var errEl = document.getElementById('pair-error');
+        errEl.style.display = 'none';
+        try {
+          await fetch('./api/pair/cancel', {
+            method: 'POST',
+            credentials: 'include',
+            headers: authHeaders()
+          });
+          await pollBackend();
+        } catch (e) {
+          errEl.style.display = 'block';
+          errEl.textContent = 'Could not switch back to QR mode.';
+        }
+      });
 
       document.querySelectorAll('button[data-cmd]').forEach(function (btn) {
         btn.addEventListener('click', function () {
@@ -457,7 +719,8 @@
       });
 
       pollBackend().then(function () {
-        setInterval(function () {
+        pollTimer = setInterval(function () {
+          if (!unlocked) return;
           if (serverMode === true) {
             pollBackend();
           } else if (serverMode === false) {

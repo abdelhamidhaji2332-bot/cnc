@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -252,11 +253,15 @@ const client = new Client({
 const botState = {
   status: 'initializing',
   qrAscii: null,
+  pairingCode: null,
+  pairingPhone: null,
   lastError: null,
 };
 
 client.on('qr', (qr) => {
-  botState.status = 'qr';
+  if (botState.status !== 'pairing_code') {
+    botState.status = 'qr';
+  }
   botState.lastError = null;
   qrcode.generate(qr, { small: true }, (ascii) => {
     botState.qrAscii = ascii;
@@ -265,15 +270,25 @@ client.on('qr', (qr) => {
   qrcode.generate(qr, { small: true });
 });
 
+client.on('code', (code) => {
+  botState.status = 'pairing_code';
+  botState.pairingCode = code;
+  botState.lastError = null;
+  console.log('WhatsApp pairing code generated:', code);
+});
+
 client.on('authenticated', () => {
   botState.status = 'authenticated';
   botState.qrAscii = null;
+  botState.pairingCode = null;
+  botState.pairingPhone = null;
   botState.lastError = null;
   console.log('WhatsApp session authenticated and saved locally.');
 });
 
 client.on('auth_failure', (message) => {
   botState.status = 'auth_failure';
+  botState.pairingCode = null;
   botState.lastError = String(message || 'Authentication failed');
   console.error('Authentication failed:', message);
 });
@@ -281,12 +296,16 @@ client.on('auth_failure', (message) => {
 client.on('ready', () => {
   botState.status = 'ready';
   botState.qrAscii = null;
+  botState.pairingCode = null;
+  botState.pairingPhone = null;
   botState.lastError = null;
   console.log('CNC & CNAEM Countdown Bot is online and listening for commands.');
 });
 
 client.on('disconnected', (reason) => {
   botState.status = 'disconnected';
+  botState.pairingCode = null;
+  botState.pairingPhone = null;
   botState.lastError = String(reason || 'Disconnected');
   console.warn('WhatsApp client disconnected:', reason);
 });
@@ -474,13 +493,134 @@ client.on('message_create', async (msg) => {
 // HTTP STATUS & QR PREVIEW SERVER (PORT 3000)
 // ============================================================================
 
+const SITE_PASSWORD = process.env.SITE_PASSWORD || 'Amal.hamid78';
+const SESSION_SECRET =
+  process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const COOKIE_NAME = 'cnc_session';
+
+function sha256(value) {
+  return crypto.createHash('sha256').update(String(value)).digest();
+}
+
+function verifyPassword(input) {
+  if (typeof input !== 'string' || !input) {
+    return false;
+  }
+  return crypto.timingSafeEqual(sha256(input), sha256(SITE_PASSWORD));
+}
+
+function signSessionToken() {
+  const exp = String(Date.now() + SESSION_TTL_MS);
+  const sig = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(exp)
+    .digest('hex');
+  return `${exp}.${sig}`;
+}
+
+function verifySessionToken(token) {
+  if (typeof token !== 'string' || !token.includes('.')) {
+    return false;
+  }
+  const [expStr, sig] = token.split('.');
+  const exp = Number(expStr);
+  if (!Number.isFinite(exp) || Date.now() > exp || !sig) {
+    return false;
+  }
+  const expected = crypto
+    .createHmac('sha256', SESSION_SECRET)
+    .update(expStr)
+    .digest('hex');
+  if (sig.length !== expected.length) {
+    return false;
+  }
+  return crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+}
+
+function parseCookies(cookieHeader) {
+  const cookies = {};
+  if (!cookieHeader) {
+    return cookies;
+  }
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx > 0) {
+      const key = part.slice(0, idx).trim();
+      const val = part.slice(idx + 1).trim();
+      cookies[key] = decodeURIComponent(val);
+    }
+  }
+  return cookies;
+}
+
+function isAuthenticated(req) {
+  const authHeader = req.headers.authorization || '';
+  if (authHeader.startsWith('Bearer ')) {
+    if (verifySessionToken(authHeader.slice(7).trim())) {
+      return true;
+    }
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  return verifySessionToken(cookies[COOKIE_NAME]);
+}
+
+function buildCookieHeader(req, value, maxAgeSec) {
+  const isHttps =
+    req.headers['x-forwarded-proto'] === 'https' || Boolean(req.socket.encrypted);
+  const attrs = [
+    `${COOKIE_NAME}=${encodeURIComponent(value)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAgeSec}`,
+    isHttps ? 'SameSite=None; Secure' : 'SameSite=Lax',
+  ];
+  return attrs.join('; ');
+}
+
+function readJsonBody(req, maxBytes = 16384) {
+  return new Promise((resolve, reject) => {
+    let total = 0;
+    const chunks = [];
+    req.on('data', (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        reject(new Error('Request body too large'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      try {
+        const raw = Buffer.concat(chunks).toString('utf8').trim();
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch (err) {
+        reject(new Error('Invalid JSON body'));
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    ...extraHeaders,
+  });
+  res.end(JSON.stringify(payload));
+}
+
 function getStatusPayload() {
   const nowMs = Date.now();
   const dates = loadDates();
   return {
+    authenticated: true,
     status: botState.status,
     lastError: botState.lastError,
     qrAscii: botState.qrAscii,
+    pairingCode: botState.pairingCode,
+    pairingPhone: botState.pairingPhone,
     moroccoNow: formatMoroccoNow(nowMs),
     dates: {
       cnc: {
@@ -497,33 +637,119 @@ function getStatusPayload() {
 
 const INDEX_HTML_FILE = path.join(__dirname, 'index.html');
 
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
 
   if (urlPath === '/health') {
-    res.writeHead(200, { 'Content-Type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, status: botState.status }));
+    sendJson(res, 200, { ok: true, status: botState.status });
+    return;
+  }
+
+  if (urlPath === '/api/login' && req.method === 'POST') {
+    try {
+      const body = await readJsonBody(req);
+      if (!verifyPassword(body.password)) {
+        sendJson(res, 401, { error: 'Incorrect password' });
+        return;
+      }
+      const token = signSessionToken();
+      sendJson(
+        res,
+        200,
+        { authenticated: true, token },
+        { 'Set-Cookie': buildCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)) }
+      );
+    } catch (err) {
+      sendJson(res, 400, { error: err.message });
+    }
+    return;
+  }
+
+  if (urlPath === '/api/logout' && req.method === 'POST') {
+    sendJson(
+      res,
+      200,
+      { authenticated: false },
+      { 'Set-Cookie': buildCookieHeader(req, '', 0) }
+    );
+    return;
+  }
+
+  if (urlPath === '/api/status') {
+    if (!isAuthenticated(req)) {
+      sendJson(res, 401, { authenticated: false, error: 'Authentication required' });
+      return;
+    }
+    try {
+      sendJson(res, 200, getStatusPayload());
+    } catch (err) {
+      sendJson(res, 500, { error: err.message });
+    }
+    return;
+  }
+
+  if (urlPath === '/api/pair' && req.method === 'POST') {
+    if (!isAuthenticated(req)) {
+      sendJson(res, 401, { error: 'Authentication required' });
+      return;
+    }
+    try {
+      const body = await readJsonBody(req);
+      const digits = String(body.phoneNumber || '').replace(/\D/g, '');
+      if (digits.length < 8 || digits.length > 15) {
+        sendJson(res, 400, {
+          error: 'Enter a valid international phone number with country code (e.g. 212612345678).',
+        });
+        return;
+      }
+      if (botState.status === 'ready' || botState.status === 'authenticated') {
+        sendJson(res, 409, { error: 'WhatsApp is already connected.' });
+        return;
+      }
+      if (!client.pupPage || (botState.status !== 'qr' && botState.status !== 'pairing_code')) {
+        sendJson(res, 409, {
+          error: `WhatsApp client is not ready for pairing yet (status: ${botState.status}).`,
+        });
+        return;
+      }
+      botState.lastError = null;
+      const code = await client.requestPairingCode(digits, true);
+      botState.status = 'pairing_code';
+      botState.pairingCode = code;
+      botState.pairingPhone = digits;
+      sendJson(res, 200, { ok: true, code, phoneNumber: digits });
+    } catch (err) {
+      sendJson(res, 500, { error: err?.message || 'Failed to generate pairing code' });
+    }
+    return;
+  }
+
+  if (urlPath === '/api/pair/cancel' && req.method === 'POST') {
+    if (!isAuthenticated(req)) {
+      sendJson(res, 401, { error: 'Authentication required' });
+      return;
+    }
+    try {
+      if (client.pupPage && typeof client.cancelPairingCode === 'function') {
+        await client.cancelPairingCode();
+      }
+      botState.pairingCode = null;
+      botState.pairingPhone = null;
+      if (botState.status === 'pairing_code') {
+        botState.status = 'qr';
+      }
+      sendJson(res, 200, { ok: true });
+    } catch (err) {
+      sendJson(res, 500, { error: err?.message || 'Failed to cancel pairing code' });
+    }
     return;
   }
 
   if (urlPath === '/dates.json') {
     try {
-      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(JSON.stringify(loadDates(), null, 2));
+      sendJson(res, 200, loadDates());
     } catch (err) {
-      res.writeHead(500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: err.message }));
-    }
-    return;
-  }
-
-  if (urlPath === '/api/status') {
-    try {
-      res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify(getStatusPayload()));
-    } catch (err) {
-      res.writeHead(500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: err.message }));
+      sendJson(res, 500, { error: err.message });
     }
     return;
   }
