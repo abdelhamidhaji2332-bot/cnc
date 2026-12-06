@@ -5,6 +5,8 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 const qrcode = require('qrcode-terminal');
+const QRCodeMatrix = require('qrcode-terminal/vendor/QRCode');
+const QRErrorCorrectLevel = require('qrcode-terminal/vendor/QRCode/QRErrorCorrectLevel');
 
 const PROJECT_CACHE_DIR = path.join(__dirname, '.cache', 'puppeteer');
 if (!process.env.PUPPETEER_CACHE_DIR && fs.existsSync(PROJECT_CACHE_DIR)) {
@@ -250,9 +252,29 @@ const client = new Client({
   puppeteer: puppeteerOptions,
 });
 
+function qrToSvgDataUrl(text) {
+  const qr = new QRCodeMatrix(-1, QRErrorCorrectLevel.L);
+  qr.addData(text);
+  qr.make();
+  const count = qr.getModuleCount();
+  const margin = 4;
+  const size = count + margin * 2;
+  let pathData = '';
+  for (let r = 0; r < count; r++) {
+    for (let c = 0; c < count; c++) {
+      if (qr.isDark(r, c)) {
+        pathData += `M${c + margin},${r + margin}h1v1h-1z`;
+      }
+    }
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${size} ${size}" shape-rendering="crispEdges"><rect width="${size}" height="${size}" fill="#ffffff"/><path d="${pathData}" fill="#000000"/></svg>`;
+  return `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
+}
+
 const botState = {
   status: 'initializing',
   qrAscii: null,
+  qrSvgDataUrl: null,
   pairingCode: null,
   pairingPhone: null,
   lastError: null,
@@ -263,6 +285,11 @@ client.on('qr', (qr) => {
     botState.status = 'qr';
   }
   botState.lastError = null;
+  try {
+    botState.qrSvgDataUrl = qrToSvgDataUrl(qr);
+  } catch (err) {
+    botState.qrSvgDataUrl = null;
+  }
   qrcode.generate(qr, { small: true }, (ascii) => {
     botState.qrAscii = ascii;
   });
@@ -280,6 +307,7 @@ client.on('code', (code) => {
 client.on('authenticated', () => {
   botState.status = 'authenticated';
   botState.qrAscii = null;
+  botState.qrSvgDataUrl = null;
   botState.pairingCode = null;
   botState.pairingPhone = null;
   botState.lastError = null;
@@ -296,6 +324,7 @@ client.on('auth_failure', (message) => {
 client.on('ready', () => {
   botState.status = 'ready';
   botState.qrAscii = null;
+  botState.qrSvgDataUrl = null;
   botState.pairingCode = null;
   botState.pairingPhone = null;
   botState.lastError = null;
@@ -603,9 +632,25 @@ function readJsonBody(req, maxBytes = 16384) {
   });
 }
 
-function sendJson(res, statusCode, payload, extraHeaders = {}) {
+function getCorsHeaders(req) {
+  const origin = req.headers.origin;
+  if (!origin) {
+    return {};
+  }
+  return {
+    'Access-Control-Allow-Origin': origin,
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+    'Access-Control-Allow-Credentials': 'true',
+    Vary: 'Origin',
+  };
+}
+
+function sendJson(res, statusCode, payload, extraHeaders = {}, req = null) {
+  const cors = req ? getCorsHeaders(req) : {};
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
+    ...cors,
     ...extraHeaders,
   });
   res.end(JSON.stringify(payload));
@@ -619,6 +664,7 @@ function getStatusPayload() {
     status: botState.status,
     lastError: botState.lastError,
     qrAscii: botState.qrAscii,
+    qrSvgDataUrl: botState.qrSvgDataUrl,
     pairingCode: botState.pairingCode,
     pairingPhone: botState.pairingPhone,
     moroccoNow: formatMoroccoNow(nowMs),
@@ -640,8 +686,14 @@ const INDEX_HTML_FILE = path.join(__dirname, 'index.html');
 const server = http.createServer(async (req, res) => {
   const urlPath = (req.url || '/').split('?')[0];
 
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, getCorsHeaders(req));
+    res.end();
+    return;
+  }
+
   if (urlPath === '/health') {
-    sendJson(res, 200, { ok: true, status: botState.status });
+    sendJson(res, 200, { ok: true, status: botState.status }, {}, req);
     return;
   }
 
@@ -649,7 +701,7 @@ const server = http.createServer(async (req, res) => {
     try {
       const body = await readJsonBody(req);
       if (!verifyPassword(body.password)) {
-        sendJson(res, 401, { error: 'Incorrect password' });
+        sendJson(res, 401, { error: 'Incorrect password' }, {}, req);
         return;
       }
       const token = signSessionToken();
@@ -657,10 +709,11 @@ const server = http.createServer(async (req, res) => {
         res,
         200,
         { authenticated: true, token },
-        { 'Set-Cookie': buildCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)) }
+        { 'Set-Cookie': buildCookieHeader(req, token, Math.floor(SESSION_TTL_MS / 1000)) },
+        req
       );
     } catch (err) {
-      sendJson(res, 400, { error: err.message });
+      sendJson(res, 400, { error: err.message }, {}, req);
     }
     return;
   }
@@ -670,46 +723,59 @@ const server = http.createServer(async (req, res) => {
       res,
       200,
       { authenticated: false },
-      { 'Set-Cookie': buildCookieHeader(req, '', 0) }
+      { 'Set-Cookie': buildCookieHeader(req, '', 0) },
+      req
     );
     return;
   }
 
   if (urlPath === '/api/status') {
     if (!isAuthenticated(req)) {
-      sendJson(res, 401, { authenticated: false, error: 'Authentication required' });
+      sendJson(res, 401, { authenticated: false, error: 'Authentication required' }, {}, req);
       return;
     }
     try {
-      sendJson(res, 200, getStatusPayload());
+      sendJson(res, 200, getStatusPayload(), {}, req);
     } catch (err) {
-      sendJson(res, 500, { error: err.message });
+      sendJson(res, 500, { error: err.message }, {}, req);
     }
     return;
   }
 
   if (urlPath === '/api/pair' && req.method === 'POST') {
     if (!isAuthenticated(req)) {
-      sendJson(res, 401, { error: 'Authentication required' });
+      sendJson(res, 401, { error: 'Authentication required' }, {}, req);
       return;
     }
     try {
       const body = await readJsonBody(req);
       const digits = String(body.phoneNumber || '').replace(/\D/g, '');
       if (digits.length < 8 || digits.length > 15) {
-        sendJson(res, 400, {
-          error: 'Enter a valid international phone number with country code (e.g. 212612345678).',
-        });
+        sendJson(
+          res,
+          400,
+          {
+            error: 'Enter a valid international phone number with country code (e.g. 212612345678).',
+          },
+          {},
+          req
+        );
         return;
       }
       if (botState.status === 'ready' || botState.status === 'authenticated') {
-        sendJson(res, 409, { error: 'WhatsApp is already connected.' });
+        sendJson(res, 409, { error: 'WhatsApp is already connected.' }, {}, req);
         return;
       }
       if (!client.pupPage || (botState.status !== 'qr' && botState.status !== 'pairing_code')) {
-        sendJson(res, 409, {
-          error: `WhatsApp client is not ready for pairing yet (status: ${botState.status}).`,
-        });
+        sendJson(
+          res,
+          409,
+          {
+            error: `WhatsApp client is not ready for pairing yet (status: ${botState.status}).`,
+          },
+          {},
+          req
+        );
         return;
       }
       botState.lastError = null;
@@ -717,16 +783,16 @@ const server = http.createServer(async (req, res) => {
       botState.status = 'pairing_code';
       botState.pairingCode = code;
       botState.pairingPhone = digits;
-      sendJson(res, 200, { ok: true, code, phoneNumber: digits });
+      sendJson(res, 200, { ok: true, code, phoneNumber: digits }, {}, req);
     } catch (err) {
-      sendJson(res, 500, { error: err?.message || 'Failed to generate pairing code' });
+      sendJson(res, 500, { error: err?.message || 'Failed to generate pairing code' }, {}, req);
     }
     return;
   }
 
   if (urlPath === '/api/pair/cancel' && req.method === 'POST') {
     if (!isAuthenticated(req)) {
-      sendJson(res, 401, { error: 'Authentication required' });
+      sendJson(res, 401, { error: 'Authentication required' }, {}, req);
       return;
     }
     try {
@@ -738,18 +804,18 @@ const server = http.createServer(async (req, res) => {
       if (botState.status === 'pairing_code') {
         botState.status = 'qr';
       }
-      sendJson(res, 200, { ok: true });
+      sendJson(res, 200, { ok: true }, {}, req);
     } catch (err) {
-      sendJson(res, 500, { error: err?.message || 'Failed to cancel pairing code' });
+      sendJson(res, 500, { error: err?.message || 'Failed to cancel pairing code' }, {}, req);
     }
     return;
   }
 
   if (urlPath === '/dates.json') {
     try {
-      sendJson(res, 200, loadDates());
+      sendJson(res, 200, loadDates(), {}, req);
     } catch (err) {
-      sendJson(res, 500, { error: err.message });
+      sendJson(res, 500, { error: err.message }, {}, req);
     }
     return;
   }

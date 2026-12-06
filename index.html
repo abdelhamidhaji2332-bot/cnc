@@ -26,13 +26,23 @@
     }
     .card h2 { margin: 0 0 0.35rem 0; font-size: 1.15rem; }
     .timer { font-size: 1.35rem; font-weight: 600; margin: 0.35rem 0; font-variant-numeric: tabular-nums; }
+    .qr-img {
+      display: block;
+      width: 240px;
+      max-width: 100%;
+      height: auto;
+      border: 1px solid #ddd;
+      border-radius: 6px;
+      background: #fff;
+      margin: 0.5rem 0;
+    }
     pre.qr {
       background: #111;
       color: #fff;
       padding: 1rem;
       border-radius: 6px;
       overflow-x: auto;
-      font-size: 10px;
+      font-size: 9px;
       line-height: 1;
       display: inline-block;
       margin: 0.5rem 0;
@@ -64,7 +74,7 @@
     code { background: #f3f3f3; padding: 0.1rem 0.35rem; border-radius: 4px; }
     ul { padding-left: 1.25rem; margin: 0.5rem 0 0 0; }
     .row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 0.5rem; }
-    button, input[type="text"], input[type="password"], input[type="tel"], input[type="date"] {
+    button, input[type="text"], input[type="url"], input[type="password"], input[type="tel"], input[type="date"] {
       font: inherit;
       padding: 0.45rem 0.7rem;
       border: 1px solid #ccc;
@@ -75,7 +85,7 @@
     button { cursor: pointer; background: #f5f5f5; }
     button:hover { background: #eaeaea; }
     button:disabled { opacity: 0.6; cursor: not-allowed; }
-    input[type="text"], input[type="password"], input[type="tel"] { flex: 1 1 220px; }
+    input[type="text"], input[type="url"], input[type="password"], input[type="tel"] { flex: 1 1 220px; }
     label { font-size: 0.9rem; color: #333; }
     .note { font-size: 0.88rem; color: #555; margin-top: 0.5rem; }
     .error-text { color: #a00; font-size: 0.92rem; margin-top: 0.5rem; }
@@ -107,14 +117,32 @@
 
     <div id="error-box" class="card" style="display:none; border-color:#c00; color:#900;"></div>
 
+    <div id="remote-connect-card" class="card" style="display:none;">
+      <h2>Connect WhatsApp Bot Server</h2>
+      <p class="note" style="margin-top:0.25rem;">
+        This page is running in static mode (Vercel / GitHub Pages cannot run headless Chrome or keep WhatsApp Web connected).
+        To display the live QR code and send pairing codes here, enter your running Node.js bot server URL (from Railway, Render, Fly.io, or a VPS):
+      </p>
+      <form id="remote-url-form" class="row">
+        <input id="remote-url-input" type="url" placeholder="https://your-bot-server.up.railway.app" aria-label="Bot server URL" required />
+        <button id="remote-connect-btn" type="submit">Connect</button>
+      </form>
+      <div id="remote-url-error" class="error-text" style="display:none;"></div>
+    </div>
+
     <div id="link-card" class="card" style="display:none;">
-      <h2>Connect WhatsApp Bot</h2>
+      <div class="topbar">
+        <h2>Connect WhatsApp Bot</h2>
+        <button id="disconnect-remote-btn" type="button" style="display:none;">Change Server</button>
+      </div>
+      <div id="link-loading" class="note" style="display:none;">Starting WhatsApp Web and generating QR code...</div>
       <div id="qr-section" style="display:none;">
         <p style="margin:0.35rem 0;"><strong>Option 1 — Scan QR Code:</strong> Open WhatsApp &rarr; <strong>Settings &rarr; Linked Devices &rarr; Link a Device</strong></p>
-        <pre id="qr-ascii" class="qr"></pre>
+        <img id="qr-img" class="qr-img" alt="WhatsApp QR Code" style="display:none;" />
+        <pre id="qr-ascii" class="qr" style="display:none;"></pre>
       </div>
       <hr id="link-divider" class="divider" style="display:none;" />
-      <div>
+      <div id="pair-section" style="display:none;">
         <p style="margin:0.25rem 0;"><strong>Option 2 — Link With Phone Number:</strong> Enter your WhatsApp number with country code (no <code>+</code> or spaces, e.g. <code>212612345678</code>) to receive a pairing code.</p>
         <form id="pair-form" class="row">
           <input id="pair-phone" type="tel" placeholder="e.g. 212612345678" aria-label="WhatsApp phone number" required />
@@ -162,17 +190,14 @@
     </div>
 
     <div id="local-dates-card" class="card" style="display:none;">
-      <h2>Exam Dates &amp; Hosting Note</h2>
+      <h2>Exam Dates (Browser Storage)</h2>
       <div class="row">
         <label>CNC: <input type="date" id="edit-cnc-date" /></label>
         <label>CNAEM: <input type="date" id="edit-cnaem-date" /></label>
         <button type="button" id="save-dates-btn">Save Dates</button>
         <button type="button" id="reset-dates-btn">Reset Defaults</button>
       </div>
-      <p class="note">
-        Static hosting mode detected (no persistent Node.js bot API on this host). Custom dates are saved in your browser.
-        Live WhatsApp QR codes, phone-number pairing codes, and 24/7 group auto-replies require running the Node.js server (<code>npm start</code>) on a persistent Node host (Vercel serverless and GitHub Pages only serve static pages).
-      </p>
+      <p class="note">Custom dates are saved locally in your browser when no live bot server is connected.</p>
     </div>
 
     <div class="card">
@@ -194,6 +219,7 @@
       var STORAGE_KEY = 'cnc_cnaem_dates_v1';
       var TOKEN_KEY = 'cnc_auth_token_v1';
       var STATIC_AUTH_KEY = 'cnc_static_unlocked_v1';
+      var REMOTE_URL_KEY = 'cnc_bot_server_url_v1';
       var STATIC_PASSWORD_SHA256 = '1804b28554e0b1578f308cb1474e1d6ccda1eb57e8d9bccb2c381f67d017a597';
 
       var DEFAULT_DATES = {
@@ -218,7 +244,53 @@
       var serverMode = null; // null = unknown, true = Node backend, false = static host
       var unlocked = false;
       var lastCommand = '!concours';
-      var pollTimer = null;
+
+      function getRemoteBaseUrl() {
+        try {
+          var params = new URLSearchParams(window.location.search);
+          var fromQuery = params.get('bot');
+          if (fromQuery) {
+            var cleanQ = fromQuery.trim().replace(/\/+$/, '');
+            localStorage.setItem(REMOTE_URL_KEY, cleanQ);
+            return cleanQ;
+          }
+          return (localStorage.getItem(REMOTE_URL_KEY) || '').trim().replace(/\/+$/, '');
+        } catch (e) {
+          return '';
+        }
+      }
+
+      function setRemoteBaseUrl(url) {
+        try {
+          var clean = String(url || '').trim().replace(/\/+$/, '');
+          if (clean) localStorage.setItem(REMOTE_URL_KEY, clean);
+          else localStorage.removeItem(REMOTE_URL_KEY);
+        } catch (e) {}
+      }
+
+      function apiUrl(endpointPath) {
+        var remote = getRemoteBaseUrl();
+        return remote ? (remote + endpointPath) : ('.' + endpointPath);
+      }
+
+      function fetchOpts(method, bodyObj, withAuth) {
+        var remote = getRemoteBaseUrl();
+        var headers = {};
+        if (bodyObj !== undefined) headers['Content-Type'] = 'application/json';
+        if (withAuth) {
+          var token = getToken();
+          if (token) headers['Authorization'] = 'Bearer ' + token;
+        }
+        var opts = {
+          method: method || 'GET',
+          credentials: remote ? 'omit' : 'include',
+          headers: headers
+        };
+        if (bodyObj !== undefined) {
+          opts.body = JSON.stringify(bodyObj);
+        }
+        return opts;
+      }
 
       function getToken() {
         try { return sessionStorage.getItem(TOKEN_KEY) || ''; } catch (e) { return ''; }
@@ -229,13 +301,6 @@
           if (token) sessionStorage.setItem(TOKEN_KEY, token);
           else sessionStorage.removeItem(TOKEN_KEY);
         } catch (e) {}
-      }
-
-      function authHeaders(extra) {
-        var headers = extra ? Object.assign({}, extra) : {};
-        var token = getToken();
-        if (token) headers['Authorization'] = 'Bearer ' + token;
-        return headers;
       }
 
       async function sha256Hex(str) {
@@ -479,9 +544,13 @@
       function applyLiveStatus(data) {
         showAppShell();
         document.getElementById('bot-status-wrap').style.display = 'inline';
+        document.getElementById('remote-connect-card').style.display = 'none';
         document.getElementById('local-dates-card').style.display = 'none';
         document.getElementById('morocco-now').textContent = data.moroccoNow;
         document.getElementById('bot-status').textContent = data.status;
+
+        var disconnectBtn = document.getElementById('disconnect-remote-btn');
+        disconnectBtn.style.display = getRemoteBaseUrl() ? 'inline-block' : 'none';
 
         var errBox = document.getElementById('error-box');
         if (data.lastError) {
@@ -492,18 +561,42 @@
         }
 
         var linkCard = document.getElementById('link-card');
+        var linkLoading = document.getElementById('link-loading');
         var qrSection = document.getElementById('qr-section');
+        var qrImg = document.getElementById('qr-img');
+        var qrAscii = document.getElementById('qr-ascii');
         var linkDivider = document.getElementById('link-divider');
+        var pairSection = document.getElementById('pair-section');
         var codeBox = document.getElementById('pairing-code-box');
         var cancelBtn = document.getElementById('cancel-pair-btn');
 
-        var needsLink = data.status === 'qr' || data.status === 'pairing_code';
-        linkCard.style.display = needsLink ? 'block' : 'none';
+        var isConnected = data.status === 'ready' || data.status === 'authenticated';
+        linkCard.style.display = isConnected ? 'none' : 'block';
 
-        if (data.qrAscii && data.status !== 'pairing_code') {
+        var isBooting = data.status === 'initializing' || data.status === 'installing_browser';
+        linkLoading.style.display = isBooting ? 'block' : 'none';
+        if (isBooting) {
+          linkLoading.textContent = data.status === 'installing_browser'
+            ? 'Preparing Chromium browser for WhatsApp Web...'
+            : 'Starting WhatsApp Web and generating QR code...';
+        }
+
+        var canPair = data.status === 'qr' || data.status === 'pairing_code';
+        pairSection.style.display = canPair ? 'block' : 'none';
+
+        var hasQr = Boolean(data.qrSvgDataUrl || data.qrAscii);
+        if (hasQr && data.status !== 'pairing_code') {
           qrSection.style.display = 'block';
-          linkDivider.style.display = 'block';
-          document.getElementById('qr-ascii').textContent = data.qrAscii;
+          linkDivider.style.display = canPair ? 'block' : 'none';
+          if (data.qrSvgDataUrl) {
+            qrImg.src = data.qrSvgDataUrl;
+            qrImg.style.display = 'block';
+            qrAscii.style.display = 'none';
+          } else {
+            qrImg.style.display = 'none';
+            qrAscii.textContent = data.qrAscii;
+            qrAscii.style.display = 'inline-block';
+          }
         } else {
           qrSection.style.display = 'none';
           linkDivider.style.display = 'none';
@@ -536,6 +629,8 @@
             showAppShell();
             document.getElementById('bot-status-wrap').style.display = 'none';
             document.getElementById('link-card').style.display = 'none';
+            document.getElementById('remote-connect-card').style.display = 'block';
+            document.getElementById('remote-url-input').value = getRemoteBaseUrl();
             document.getElementById('local-dates-card').style.display = 'block';
             await fetchInitialDatesJson();
             loadSavedStaticDates();
@@ -549,10 +644,7 @@
 
       async function pollBackend() {
         try {
-          var res = await fetch('./api/status', {
-            credentials: 'include',
-            headers: authHeaders()
-          });
+          var res = await fetch(apiUrl('/api/status'), fetchOpts('GET', undefined, true));
           if (res.status === 401) {
             serverMode = true;
             setToken('');
@@ -597,12 +689,7 @@
             return;
           }
 
-          var res = await fetch('./api/login', {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ password: pw })
-          });
+          var res = await fetch(apiUrl('/api/login'), fetchOpts('POST', { password: pw }, false));
           var data = await res.json().catch(function () { return {}; });
           if (!res.ok) {
             showAuthGate(data.error || 'Incorrect password.');
@@ -620,12 +707,50 @@
         }
       });
 
+      document.getElementById('remote-url-form').addEventListener('submit', async function (e) {
+        e.preventDefault();
+        var rawUrl = document.getElementById('remote-url-input').value.trim().replace(/\/+$/, '');
+        var errEl = document.getElementById('remote-url-error');
+        var btn = document.getElementById('remote-connect-btn');
+        errEl.style.display = 'none';
+        if (!/^https?:\/\//i.test(rawUrl)) {
+          errEl.style.display = 'block';
+          errEl.textContent = 'URL must start with https:// or http://';
+          return;
+        }
+        btn.disabled = true;
+        btn.textContent = 'Connecting...';
+        try {
+          var healthRes = await fetch(rawUrl + '/health');
+          if (!healthRes.ok) {
+            throw new Error('Server returned HTTP ' + healthRes.status);
+          }
+          setRemoteBaseUrl(rawUrl);
+          setToken('');
+          serverMode = null;
+          await pollBackend();
+        } catch (err) {
+          errEl.style.display = 'block';
+          errEl.textContent = 'Could not reach bot server at that URL (' + (err.message || 'network error') + ').';
+        } finally {
+          btn.disabled = false;
+          btn.textContent = 'Connect';
+        }
+      });
+
+      document.getElementById('disconnect-remote-btn').addEventListener('click', async function () {
+        setRemoteBaseUrl('');
+        setToken('');
+        serverMode = false;
+        await enterStaticMode();
+      });
+
       document.getElementById('logout-btn').addEventListener('click', async function () {
         setToken('');
         try { sessionStorage.removeItem(STATIC_AUTH_KEY); } catch (e) {}
         if (serverMode === true) {
           try {
-            await fetch('./api/logout', { method: 'POST', credentials: 'include' });
+            await fetch(apiUrl('/api/logout'), fetchOpts('POST', undefined, true));
           } catch (e) {}
         }
         showAuthGate('');
@@ -640,12 +765,7 @@
         btn.disabled = true;
         btn.textContent = 'Requesting...';
         try {
-          var res = await fetch('./api/pair', {
-            method: 'POST',
-            credentials: 'include',
-            headers: authHeaders({ 'Content-Type': 'application/json' }),
-            body: JSON.stringify({ phoneNumber: phone })
-          });
+          var res = await fetch(apiUrl('/api/pair'), fetchOpts('POST', { phoneNumber: phone }, true));
           var data = await res.json().catch(function () { return {}; });
           if (!res.ok) {
             errEl.style.display = 'block';
@@ -666,11 +786,7 @@
         var errEl = document.getElementById('pair-error');
         errEl.style.display = 'none';
         try {
-          await fetch('./api/pair/cancel', {
-            method: 'POST',
-            credentials: 'include',
-            headers: authHeaders()
-          });
+          await fetch(apiUrl('/api/pair/cancel'), fetchOpts('POST', undefined, true));
           await pollBackend();
         } catch (e) {
           errEl.style.display = 'block';
@@ -719,7 +835,7 @@
       });
 
       pollBackend().then(function () {
-        pollTimer = setInterval(function () {
+        setInterval(function () {
           if (!unlocked) return;
           if (serverMode === true) {
             pollBackend();
